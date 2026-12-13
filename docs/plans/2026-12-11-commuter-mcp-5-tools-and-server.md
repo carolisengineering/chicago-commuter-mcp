@@ -1,0 +1,293 @@
+# Commuter MCP, Plan 5: Tools and Server
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task, in this session. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build the tool registry, the five tools and the HTTP app, ending with a server that runs locally against the real feeds.
+
+**Architecture:** One registry builds every response envelope and sets every annotation, so tool handlers stay one line each. One composition root constructs the adapters and wires everything into the ASGI app.
+
+**Spec:** `docs/design.md`
+
+**Shared reference:** `2026-12-11-commuter-mcp-0-overview.md` holds the tech stack, the global constraints, the file structure and the shared test fixture. Read it first; every task here assumes it.
+
+**Needs:** Plans 1, 2, 3 and 4.
+
+**Done when:** `uv run pytest` passes for the whole suite, and the hand run in Task 16 step 5 returns live departures from the real feeds.
+
+**Tasks:** 13, 14, 16. Task numbers run across all five plans, so a reference such as "Task 5" means the same task everywhere.
+
+## Review Focus
+
+- `limit` of zero, negative or very large. Expected: rejected below 1, capped at 20. Task 14.
+
+---
+
+### Task 13: Tool registry and envelope
+
+**Files:**
+- Create: `src/commuter_mcp/tools/__init__.py`, `tools/registry.py`
+- Test: `tests/tools/test_registry.py`
+
+**Interfaces:**
+- Consumes: `ToolResult`, `DomainError`, `TimeReading`, `SourceStamp`.
+- Produces:
+
+```python
+def to_jsonable(value: Any) -> Any
+ToolSpec(name: str, description: str, handler: Callable[..., Awaitable[ToolResult]], example: dict[str, Any])
+ToolRegistry(disclaimer: str)
+    .register(name: str, description: str, example: dict[str, Any]) -> Callable   # decorator; returns the handler unchanged
+    .specs -> tuple[ToolSpec, ...]
+    async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]  # always an envelope
+    def install(self, server: MCPServer) -> None
+```
+
+- `to_jsonable`: dataclasses become dicts by field; `TimeReading` becomes `{"time": ISO, "source": ...}`; `SourceStamp` becomes `{"name": ..., "last_updated": ISO}`; `date` becomes ISO; tuples become lists. A `datetime` anywhere else raises `TypeError`, which is how an unlabeled time is caught.
+- Envelope keys, in this order: `sources`, `disclaimer`, `notices`, then `data` or `error`. `error` is `{"kind", "message", "candidates"}`; an error envelope has `sources: []`.
+- `call` catches `DomainError` only.
+- `install` adds each spec with `server.add_tool(fn, name=..., description=..., annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True), structured_output=True)`. The function added must keep the handler's signature (so the SDK builds the input schema from it) and return the envelope `dict[str, Any]`; use `functools.wraps`, then set the wrapper's `__annotations__["return"]` to `dict[str, Any]`.
+- `register` rejects a duplicate name and a description containing a banned word (list in Global Constraints) with `ValueError`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+STAMP = SourceStamp("schedule", NOW)
+
+def registry_with(handler, example=None):
+    reg = ToolRegistry("Not affiliated.")
+    reg.register("demo", "Demo tool.", example or {"x": 1})(handler)
+    return reg
+
+async def test_success_envelope():
+    async def demo(x: int) -> ToolResult:
+        return ToolResult({"when": TimeReading(NOW, "live"), "day": NOW.date()}, (STAMP,), ("note",))
+    env = await registry_with(demo).call("demo", {"x": 1})
+    assert list(env) == ["sources", "disclaimer", "notices", "data"]
+    assert env["sources"] == [{"name": "schedule", "last_updated": NOW.isoformat()}]
+    assert env["disclaimer"] == "Not affiliated." and env["notices"] == ["note"]
+    assert env["data"] == {"when": {"time": NOW.isoformat(), "source": "live"}, "day": "2027-03-10"}
+
+async def test_domain_error_envelope():
+    async def demo(x: int) -> ToolResult: raise Ambiguous("Which line?", ["BLUE", "RED"])
+    env = await registry_with(demo).call("demo", {"x": 1})
+    assert list(env) == ["sources", "disclaimer", "notices", "error"]
+    assert env["error"] == {"kind": "ambiguous", "message": "Which line?", "candidates": ["BLUE", "RED"]}
+
+async def test_other_exceptions_are_not_swallowed():
+    async def demo(x: int) -> ToolResult: raise RuntimeError("bug")
+    with pytest.raises(RuntimeError): await registry_with(demo).call("demo", {"x": 1})
+
+async def test_unlabeled_datetime_is_rejected():
+    async def demo(x: int) -> ToolResult: return ToolResult({"when": NOW}, (STAMP,))
+    with pytest.raises(TypeError): await registry_with(demo).call("demo", {"x": 1})
+
+def test_register_rejects_duplicates_and_banned_words():
+    async def demo(x: int) -> ToolResult: ...
+    reg = registry_with(demo)
+    with pytest.raises(ValueError): reg.register("demo", "Again.", {})(demo)
+    with pytest.raises(ValueError): reg.register("other", "Accurate train times.", {})(demo)
+
+async def test_install_sets_annotations_schema_and_structured_output():
+    async def demo(x: int) -> ToolResult: return ToolResult({"x": x}, (STAMP,))
+    server = MCPServer("t"); registry_with(demo).install(server)
+    tool = (await server.list_tools())[0]
+    assert tool.annotations.read_only_hint is True and tool.annotations.open_world_hint is True
+    assert tool.input_schema["required"] == ["x"]
+    result = await server.call_tool("demo", {"x": 7})
+    assert result.structured_content["data"] == {"x": 7}
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/tools/test_registry.py -v`. Expected: FAIL on import.
+- [ ] **Step 3: Implement** the registry. Import `MCPServer` from `mcp.server.mcpserver` and `ToolAnnotations` from `mcp.types`.
+- [ ] **Step 4: Run** again. Expected: PASS.
+- [ ] **Step 5: Commit:** `feat: add tool registry and response envelope`.
+
+
+
+---
+
+### Task 14: Tool handlers and the requirements test
+
+**Files:**
+- Create: `src/commuter_mcp/tools/handlers.py`
+- Test: `tests/tools/test_handlers.py`, `tests/test_requirements.py`
+
+**Interfaces:**
+- Consumes: the four services, `ToolRegistry`.
+- Produces:
+
+```python
+Services(stations: StationLookup, departures: DeparturesService,
+         line_status: LineStatusService, train_location: TrainLocationService)   # frozen dataclass
+def register_tools(registry: ToolRegistry, services: Services) -> None
+```
+
+- Each handler is one call to one service. Parameters, with pydantic `Field` constraints so the SDK validates input:
+
+| Tool | Parameters | Example input |
+| --- | --- | --- |
+| `next_trains` | `station: str`; `to_station: str \| None = None`; `direction: Literal["inbound","outbound"] \| None = None`; `after: str \| None = None`, pattern `^([01]\d\|2[0-3]):[0-5]\d$`; `limit: int = 5`, `ge=1`, `le=20` | `{"station": "CENTRAL"}` |
+| `train_status` | `train_number: str`; `station: str`; `line: str \| None = None` | `{"train_number": "101", "station": "CENTRAL"}` |
+| `line_status` | `line: str` | `{"line": "RED"}` |
+| `train_location` | `train_number: str`; `line: str \| None = None` | `{"train_number": "101"}` |
+| `find_station` | `query: str` | `{"query": "central"}` |
+
+- Descriptions, used verbatim:
+  - `next_trains`: `Upcoming trains from a station, with scheduled times and live times where the live feed has them. Optionally filter by destination station, direction, or a start time (24-hour HH:MM). Station names or codes are both accepted.`
+  - `train_status`: `Scheduled and live time for one train at one station, by train number. Pass the line when the same train number runs on more than one line.`
+  - `line_status`: `Service alerts currently posted for one line.`
+  - `train_location`: `Last reported position of a train, by train number. Pass the line when the same train number runs on more than one line.`
+  - `find_station`: `Look up stations by name or code. Returns the closest matches with their codes.`
+
+- [ ] **Step 1: Write the failing tests.** In `tests/fakes.py` add `sample_services(feed=None, clock=None) -> Services` over `sample_schedule()`, and a `sample_feed()` holding a trip update for RED 101 at CENTRAL (2 minutes late), a position for RED 101 and one RED alert, so every example input succeeds. In `tests/test_requirements.py`, `build_registry(feed=None, expired=False)` returns a registry with the five tools over `sample_services`, using `sample_feed()` by default and a clock set to 2028-02-01 when `expired` is true; `REGISTRY = build_registry()`, and `SERVER` is an `MCPServer` with `REGISTRY` installed. If the SDK raises on invalid arguments where the handler test expects `is_error`, assert the raise instead; the requirement is only that bad input never reaches the service.
+
+```python
+# tests/tools/test_handlers.py
+@pytest.fixture
+def registry():
+    reg = ToolRegistry("Not affiliated."); register_tools(reg, sample_services(sample_feed())); return reg
+
+def test_registers_exactly_the_five_tools(registry):
+    assert {s.name for s in registry.specs} == {"next_trains", "train_status", "line_status", "train_location", "find_station"}
+
+async def test_limit_and_after_are_validated_by_the_server(registry):
+    server = MCPServer("t"); registry.install(server)
+    for bad in ({"station": "CENTRAL", "limit": 0}, {"station": "CENTRAL", "limit": 21},
+                {"station": "CENTRAL", "after": "5:40"}, {"station": "CENTRAL", "direction": "north"}):
+        assert (await server.call_tool("next_trains", bad)).is_error is True
+```
+
+```python
+# tests/test_requirements.py — design.md section 2, checked for every registered tool
+BANNED = ("accurate", "accuracy", "complete", "timely", "reliable", "guaranteed", "official")
+SPECS = build_registry().specs          # same construction as the fixture above
+
+def times_are_labeled(node) -> bool:
+    """True when every ISO date-time string in node sits in a {"time", "source"} or {"name", "last_updated"} object."""
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+async def test_envelope_rules(spec):
+    env = await REGISTRY.call(spec.name, spec.example)
+    assert "error" not in env, env
+    assert env["disclaimer"] == "Not affiliated."
+    assert env["sources"] and all(s["last_updated"] for s in env["sources"])
+    assert isinstance(env["notices"], list)
+    assert times_are_labeled(env["data"])
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+async def test_annotations(spec):
+    tool = next(t for t in await SERVER.list_tools() if t.name == spec.name)
+    assert tool.annotations.read_only_hint is True and tool.annotations.open_world_hint is True
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+def test_description_makes_no_accuracy_claims(spec):
+    assert not any(word in spec.description.lower() for word in BANNED)
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+async def test_error_results_keep_the_envelope(spec):
+    feed = FakeFeed(); feed.fail = True
+    env = await build_registry(feed, expired=True).call(spec.name, spec.example)
+    assert env["disclaimer"] == "Not affiliated." and ("data" in env) != ("error" in env)
+
+async def test_result_stays_small():
+    env = await REGISTRY.call("next_trains", {"station": "CENTRAL", "limit": 20})
+    assert len(json.dumps(env)) < 20_000
+```
+
+Write `times_are_labeled` as a recursive walk: a string that parses with `datetime.fromisoformat` and has a time part is allowed only as the `time` value of a dict that also has `source` in `("live", "scheduled")`, or as `last_updated`.
+
+- [ ] **Step 2: Run** `uv run pytest tests/tools/test_handlers.py tests/test_requirements.py -v`. Expected: FAIL on import.
+- [ ] **Step 3: Implement** `handlers.py`.
+- [ ] **Step 4: Run** `uv run pytest -v`. Expected: all PASS.
+- [ ] **Step 5: Commit:** `feat: add the five tool handlers and requirements test`.
+
+
+
+---
+
+### Task 16: Composition root, HTTP app, and a local run
+
+**Files:**
+- Create: `src/commuter_mcp/app.py`
+- Test: `tests/test_app.py`, `tests/test_source_scan.py`
+
+**Interfaces:**
+- Consumes: everything above.
+- Produces:
+
+```python
+def build_server(settings: Settings, schedule: ScheduleRepository, feed: RealtimeFeed, clock: Clock) -> MCPServer
+def create_app(settings: Settings | None = None, *, schedule: ScheduleRepository | None = None,
+               feed: RealtimeFeed | None = None, clock: Clock | None = None) -> Starlette
+```
+
+- `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed` with the two settings; `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start.
+- `build_server` creates `MCPServer("chicago-commuter-mcp")`, the four services, a `ToolRegistry(settings.disclaimer)`, then `register_tools` and `install`.
+- The app is `server.streamable_http_app(stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=settings.allowed_hosts, allowed_origins=[]))`, with `TransportSecuritySettings` from `mcp.server.transport_security`.
+- Add a route so every `/.well-known/{path:path}` request returns 404 with an empty body, whatever the SDK does in a later version.
+- Run command: `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_app.py
+HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+@pytest.fixture
+def client():
+    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"])
+    app = create_app(settings, schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
+    with TestClient(app) as c: yield c
+
+def rpc(client, method, params=None):
+    return client.post("/mcp", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+
+@pytest.mark.parametrize("path", ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource",
+                                  "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration", "/.well-known/anything/at/all"])
+def test_well_known_paths_return_404(client, path):
+    assert client.get(path).status_code == 404
+
+def test_lists_five_annotated_tools(client):
+    tools = rpc(client, "tools/list").json()["result"]["tools"]
+    assert len(tools) == 5
+    assert all(t["annotations"] == {"readOnlyHint": True, "openWorldHint": True} for t in tools)
+
+def test_calls_a_tool_end_to_end(client):
+    result = rpc(client, "tools/call", {"name": "next_trains", "arguments": {"station": "Central Terminal"}}).json()["result"]
+    env = result["structuredContent"]
+    assert env["disclaimer"] == BASE["disclaimer"] and env["data"]["departures"][0]["train_number"] == "101"
+
+def test_two_requests_need_no_session(client):
+    assert rpc(client, "tools/list").status_code == 200 and rpc(client, "tools/list").status_code == 200
+
+def test_unknown_host_is_rejected(client):
+    assert client.post("/mcp", headers=HEADERS | {"Host": "evil.example"},
+                       json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 421
+
+def test_missing_schedule_file_stops_startup(tmp_path):
+    settings = Settings(_env_file=None, **BASE, schedule_path=tmp_path / "none.db")
+    with pytest.raises(ScheduleUnreadable): create_app(settings)
+```
+
+```python
+# tests/test_source_scan.py
+def test_agency_name_is_not_in_source():
+    name = "met" + "ra"
+    hits = [p for p in Path("src").rglob("*.py") if name in p.read_text().lower()]
+    assert hits == []
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_app.py tests/test_source_scan.py -v`. Expected: `test_app.py` FAILS on import.
+- [ ] **Step 3: Implement** `app.py`. Move `BASE` from `tests/test_settings.py` into `tests/fakes.py` and import it in both test files.
+- [ ] **Step 4: Run** `uv run pytest -v`. Expected: the whole suite PASSES.
+- [ ] **Step 5: Run against the real feeds, by hand.** Copy the five URL lines and `DISCLAIMER` from `.env.example` into `.env` (the key is already there). Then:
+
+```bash
+uv run python -m commuter_mcp.schedule.build --out data/schedule.db
+uv run uvicorn commuter_mcp.app:create_app --factory --host 127.0.0.1 --port 8080
+```
+
+Expected from the build: a printed summary with about 240 stations, 11 lines and about 70,000 departures. In a second terminal, list tools and call `next_trains` for a real station code with `curl` against `http://127.0.0.1:8080/mcp`, using the headers from `HEADERS`. Expected: an envelope with two sources and departures carrying live times. Then connect the MCP Inspector to the same address and call each of the five tools once.
+
+- [ ] **Step 6: Note anything the real data showed** that a test did not cover, as a new failing test in the owning task's test file, and fix it.
+- [ ] **Step 7: Commit:** `feat: add composition root and HTTP app`.

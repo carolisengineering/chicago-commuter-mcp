@@ -1,0 +1,305 @@
+# chicago-commuter-mcp — Design
+
+Last updated December 12, 2026.
+
+## 1. Overview
+
+`chicago-commuter-mcp` is a hosted MCP server that answers commuter rail riders' questions, such as "when's the next train from my station?" or "is my 5:40 on time?". It combines the transit agency's GTFS static schedule with its GTFS-realtime feeds (trip updates, vehicle positions, service alerts). Its tools answer questions and it does not mirror raw feeds.
+
+## 2. Requirements
+
+Every tool and every response must adhere to these rules. Each rule is enforced in one place (see Internal Design) and checked by one test that covers every registered tool (see Testing).
+
+- **Freshness:** every response lists each data source it used and when that source was last updated.
+- **Live or scheduled:** every time in a response is labeled as live (from realtime data) or scheduled (from the static schedule).
+- **Disclaimer:** every response includes the disclaimer string from config (see Secrets and config).
+- **No accuracy claims:** tool descriptions and responses never say or imply the data is accurate, complete or timely.
+- **No direct upstream access:** users never contact the upstream feeds. The server fetches and caches all data.
+- **Read-only:** every tool is annotated `readOnlyHint: true`. The tools only read data, and the hint is required for listing in Claude's connector directory.
+- **Open world:** every tool is annotated `openWorldHint: true`, set explicitly rather than left to the default. The tools return data from an outside system (the upstream feeds), so clients should treat results as external data.
+
+Response envelope, shared by all tools:
+
+| Field | Meaning |
+| --- | --- |
+| `sources` | One entry per data source used: `name` (`schedule`, `trip_updates`, `vehicle_positions` or `alerts`) and `last_updated` (ISO 8601, with time zone) |
+| `disclaimer` | The configured disclaimer string |
+| `notices` | Short plain-language notes about the response, such as "live data is unavailable; times are scheduled". Empty when there are none |
+| `data` | The tool-specific result. Every time in it is an object with `time` and `source` (`live` or `scheduled`). Absent when `error` is present |
+| `error` | In place of `data` when the tool could not answer: `kind` (`not_found`, `ambiguous` or `unavailable`), `message`, and optional `candidates` |
+
+- There is no envelope-level live/scheduled field. The label lives on each time, so it cannot disagree with the times it describes.
+- There is no single `last_updated`. A response that combines the schedule (published days ago) with a realtime feed (seconds old) reports both.
+- Success and error results share this one envelope. An error that suggests station names has read the schedule, so it lists the schedule in `sources` like any other result (see Failure behavior).
+
+## 3. Architecture
+
+| Part | Choice |
+| --- | --- |
+| Language | Python |
+| MCP library | Official MCP Python SDK, version 2 (`MCPServer`, which was named FastMCP in version 1) |
+| Transport | Streamable HTTP, stateless mode, endpoint at `/mcp` |
+| Auth | None (public server) |
+| Host | Google Cloud Run, free tier, region `us-central1` |
+| Packaging | Container image, with the processed schedule (a SQLite file) built in |
+
+- **Stateless mode** because Cloud Run can send consecutive requests from one client to different instances.
+- **Scaling:** min instances 0 (scale to zero when idle), max instances low (for example 2).
+- **Cost guard:** a billing budget alert on the Google Cloud project, so a traffic spike or bug can't run up a bill.
+- **Cold starts:** the first request after an idle spell waits for a cold start. Keep the image small and startup light, and measure cold-start time early (see Open decisions).
+
+## 4. Internal design
+
+**Layers**
+
+Dependencies point inward: tools depend on services, services depend on the domain and the ports, and adapters implement the ports. The domain imports nothing from the other layers.
+
+| Layer | Holds | Rules |
+| --- | --- | --- |
+| `tools/` | One thin MCP handler per tool | Validate input, call one service, return its result. No fetching, parsing or time math |
+| `services/` | Four classes: departures, line status, train location, station lookup | Take their ports through the constructor. No HTTP, no file access, no MCP types |
+| `domain/` | Value objects: `Station`, `Line`, `TrainNumber`, `ServiceDay`, `ServiceCalendar`, `TimeReading`, `Departure`, `TripUpdate`, `VehiclePosition`, `Alert`, `SourceStamp`, `FeedSnapshot`. Also the domain errors | Immutable. No input or output of any kind |
+| `ports/` | Interfaces: `ScheduleRepository`, `RealtimeFeed`, `Clock` | Expressed in domain types only |
+| `adapters/` | Feed client, caching feed, schedule loader, system clock | The only code that knows about HTTP, protobuf, file formats or upstream ID formats |
+
+- **One composition root.** Startup code builds the adapters, passes them to the services and registers the tools. Nothing else constructs an adapter.
+- **`next_trains` and `train_status` share one departures service.** Both answer "what are the scheduled and live times for trains at this station", so that logic exists once.
+- **Composition, not inheritance.** The services share collaborators, not behavior, so they have no common base class. Reuse comes from passing shared objects in. The only class hierarchy in the design is the domain errors (below).
+
+**Ports**
+
+Ports are Python `Protocol` classes. Signatures are proposals.
+
+| Port | Methods | Notes |
+| --- | --- | --- |
+| `Clock` | `now()` | Returns a timezone-aware datetime in the agency's time zone |
+| `RealtimeFeed` | `trip_updates()`, `vehicle_positions()`, `alerts()` | Each returns a `FeedSnapshot`: the parsed items plus the feed's `SourceStamp`. Each raises `Unavailable` when there is nothing usable to return |
+| `ScheduleRepository` | `stations()`, `lines()`, `calendar()`, `departures(station, service_day, to_station=None)`, `lines_for_train(train_number, service_day)`, `stamp()` | `calendar()` returns the `ServiceCalendar`. `departures` returns scheduled `Departure` objects with no live time. `lines_for_train` returns the lines a train number runs on that day. `stamp()` returns the schedule's `SourceStamp` |
+
+- `RealtimeFeed` is one interface with three methods, not three interfaces. One upstream client serves all three feeds with the same auth, and a three-method fake is still trivial to write.
+
+**The cache is a wrapper around the feed**
+
+- `CachingRealtimeFeed` implements the `RealtimeFeed` port and holds another `RealtimeFeed` (the upstream client) plus the `Clock`.
+- All cache behavior lives in this one class: expiry, the per-feed refresh lock, the last good entry and its maximum age, and not retrying after a failure (see Caching and schedule pipeline).
+- The composition root wraps the upstream client in it. Services receive a `RealtimeFeed` and cannot tell whether it is cached, and the upstream client knows nothing about caching.
+
+**Collaborators**
+
+| Service | Receives through its constructor |
+| --- | --- |
+| Station lookup | `ScheduleRepository` |
+| Departures | `ScheduleRepository`, `RealtimeFeed`, `Clock`, station lookup |
+| Line status | `ScheduleRepository`, `RealtimeFeed` |
+| Train location | `ScheduleRepository`, `RealtimeFeed` |
+
+- **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once.
+
+**Domain errors**
+
+- One base class, `DomainError`, with three subclasses: `NotFound`, `Ambiguous` and `Unavailable`. They map one-to-one to the envelope's error kinds.
+- `NotFound` and `Ambiguous` carry optional candidates.
+- The registration wrapper catches `DomainError` only. Any other exception is a bug and is left to surface as one.
+
+**Key value objects**
+
+| Object | Purpose |
+| --- | --- |
+| `TimeReading(time, source)` | A time plus its `live` or `scheduled` label. The only way a time leaves a service |
+| `SourceStamp(name, last_updated)` | One data source and its freshness. Services return the stamps for the sources they read |
+| `ServiceDay` | The schedule day a trip belongs to, which is not always the calendar day. Converts schedule times to real datetimes (see Time) |
+| `ServiceCalendar` | Answers "which services run on this service day", from the calendar and its exceptions. Loaded by the `ScheduleRepository` |
+| `Departure` | One train at one station: train number, line, direction, scheduled time, optional live time, and a status of `running`, `canceled` or `skipped` |
+| `TrainNumber` | The number riders know. Not unique on its own: a train is identified by `Line` plus `TrainNumber`. Read from the upstream feeds in one adapter function |
+| `ToolResult(data, sources, notices)` | What every service returns. The envelope is built from it |
+
+**Tool registration**
+
+A single registration function is the only way to add a tool. It:
+
+- sets `readOnlyHint: true` and `openWorldHint: true`;
+- wraps the handler so its `ToolResult` becomes the response envelope, with the disclaimer from config;
+- turns domain errors into error results (see Failure behavior);
+- requires an example input for the tool, which the requirements test uses to get a sample response (see Testing).
+
+Tool handlers never build the envelope or set annotations themselves, so a new tool meets the requirements in section 2 without any extra code.
+
+**Time**
+
+- **One clock.** Services get the current time from the `Clock` port, never from the system directly. Tests use a fixed clock.
+- **One time zone inside.** Every time in the domain is a timezone-aware datetime in the agency's time zone (from config; `America/Chicago`). The feed adapter converts on the way in: the protobuf feed's POSIX timestamps become this type.
+- **Service days.** GTFS stop times can run past `24:00:00`, and a trip after midnight belongs to the previous service day. `ServiceDay` owns this rule, including which service days are in progress at a given moment. Which services run on a service day, including the `calendar_dates` exceptions (added and removed service), is `ServiceCalendar`'s job.
+- **Daylight saving changes.** GTFS times count from "noon minus 12 hours" on the service day. `ServiceDay` converts them to real datetimes, so the two days a year with a clock change are handled in one place.
+- **Rider-supplied times** are not accepted as free text. The one time input, `after` on `next_trains`, is a strict 24-hour `HH:MM` in the agency's time zone, so "5:40" cannot be read as the wrong half of the day.
+
+## 5. Data sources
+
+| Feed | Contents | Refresh |
+| --- | --- | --- |
+| GTFS static | Stops, routes, trips, stop times, shapes, calendar (zip file) | Pre-processed by the schedule pipeline; see Caching and schedule pipeline |
+| GTFS-realtime: trip updates | Delays and predicted times per trip | Fetched on demand, cached for the realtime time-to-live |
+| GTFS-realtime: vehicle positions | Current train locations | Fetched on demand, cached for the realtime time-to-live |
+| GTFS-realtime: alerts | Service alerts by line or stop | Fetched on demand, cached for the realtime time-to-live |
+| Schedule "published" file | When the static schedule was last published | Checked several times a day by the pipeline |
+
+- **Polling limit:** realtime data upstream updates every 30 seconds, so an instance never fetches a realtime feed more often than that. The time-to-live is one config value (see Secrets and config).
+- **API version: the newer one** (decided December 11, 2026). The credential issued is a single token, which matches the newer API: protobuf only, sent as a Bearer token. The older API (JSON or protobuf, key plus secret with basic auth) is not used. Confirmed the same day with a live fetch: all three realtime feeds returned GTFS-realtime 2.0 protobuf with the token, and the static zip and "published" file downloaded with no auth.
+- **One adapter.** A single `RealtimeFeed` adapter fetches protobuf with the Bearer token. If the API ever changes, the port keeps the change inside that one module.
+- **Decoder:** `gtfs-realtime-bindings` (PyPI).
+- **Joining realtime to the schedule:** match on line, train number and service day, not on the raw trip ID. A trip ID such as `BNSF_BN1260_V2_B` has four parts: line, a letter prefix plus the train number, a version, and a letter for the calendar period. The version and period parts change over time, so raw IDs can stop matching between the agency publishing a new schedule and the pipeline deploying it. In the schedule checked on December 11, 2026, line plus train number plus service identified exactly one trip in all 3,852 cases.
+
+What the live feeds showed on December 11, 2026 (one evening's sample):
+
+| Observation | Effect on the design |
+| --- | --- |
+| Realtime trips carry `start_date` | The service day for the join comes straight from the feed |
+| The vehicle `label` is the train number, in trip updates and positions | Read the train number from the label. Parsing the trip ID is the fallback |
+| Realtime trips have no `direction_id` | Direction comes from the schedule, where `1` is inbound and `0` is outbound |
+| Some stop updates are marked `NO_DATA` | Treat those stops as having no live time (see Failure behavior) |
+| Stop updates in the sample carried arrival times only | A live departure time may be missing; fall back to the live arrival time |
+| Alerts are per line, with cause and effect both "unknown" | `line_status` reports the alert's header and description text. It cannot classify alerts by effect |
+| Feed header timestamps were 29 to 44 seconds old | Matches the 30-second upstream update |
+| No trip was marked canceled in the sample | How cancellations appear is still unseen (see Open decisions) |
+- **Agency-specific parsing lives in the adapter.** Trip ID formats and station code conventions are upstream details. They are handled in one adapter module, and the rest of the code sees only `TrainNumber` and `Station`.
+
+## 6. Caching and schedule pipeline
+
+**Realtime cache**
+
+- Implemented by `CachingRealtimeFeed` (see Internal design).
+- In memory, per instance, one entry per feed, expiring after the realtime time-to-live.
+- **One refresh at a time.** A per-feed lock guards the refresh, so concurrent requests that arrive at expiry share a single upstream fetch instead of each making one.
+- Each instance has its own cache. A fresh instance fetches again, which is fine: users still never reach the upstream feeds directly.
+- Store the feed's own timestamp with each cached entry. It becomes that feed's `SourceStamp`.
+- **Upstream timeout:** each fetch has a short timeout (default 5 seconds), so a hung upstream cannot hold the lock while requests queue behind it.
+- **Failures are cached too.** After a failed refresh, the instance does not try that feed again until one time-to-live has passed. Without this, every request during an outage would retry upstream and break the polling limit.
+- **Last good entry:** keep it after it expires, for use when a refresh fails, but only up to a maximum age (default 5 minutes). Past that it is dropped, so old predictions are never served as `live` (see Failure behavior).
+
+**Static schedule pipeline**
+
+- A GitHub Actions job downloads the GTFS zip, processes it and builds the result into the container image, then deploys a new revision. The server reads the data from the image at startup and makes no network call for it.
+- Building into the image makes each schedule update atomic and versioned. Rolling back a bad schedule is rolling back a revision.
+- Schedule: planned updates are published at 3:00 AM Central, so run the job after that. Emergency schedule changes can land at any time, so the job also checks the "published" file several times a day and rebuilds only when it has changed.
+- Output: stations with their codes and names (for fuzzy lookup), routes, service calendars with exceptions, and departures by station and service. The output also records the schedule's published timestamp, which becomes the `schedule` `SourceStamp`, and a schema version.
+- **One schema module.** The pipeline and the server's `ScheduleRepository` adapter both import the same module that defines the output layout. The layout is written down once, and the server refuses to start on a schema version it does not know.
+- **Output format: one SQLite file** (decided December 11, 2026). SQLite is in the Python standard library, gives indexed lookups by station and service with no custom file layout to design, and the file can be inspected with the `sqlite3` command. JSON files were carried over from an earlier plan to host on Cloudflare Workers, which has no file system; on Cloud Run that reason is gone. The choice sits behind the `ScheduleRepository` port, so it can change without touching the services.
+- **Terminating trains:** the output marks each trip's last stop. `next_trains` leaves out trains that end at the station; `train_status` includes them.
+- **"Published" file:** it sits beside the static zip, needs no auth, and holds one timestamp in Central time. The job compares it with the timestamp of its last build.
+- **Parsing quirks:** the static files pad values with a space after each comma, so the job strips every field. There is no `feed_info.txt`; the "published" file is the only version marker.
+- **Sanity checks before deploy.** The job fails, and deploys nothing, if the processed schedule looks wrong: no stations, no stop times, a calendar that does not cover today, or a station or departure count that drops sharply from the previous build.
+- **Failures must be seen.** A failed job sends a notification. GitHub also turns off scheduled workflows in a repo with no activity for 60 days, so the job needs a keep-alive or a monthly check that it is still running.
+- **Pipeline credentials:** the job signs in to Google Cloud with Workload Identity Federation, so no long-lived Google key is stored in GitHub. If the static download needs the API key, it is a GitHub Actions secret.
+
+## 7. Tools
+
+These are the starting tools. Parameters are proposals.
+
+| Tool | Answers | Service | Data used | Proposed parameters |
+| --- | --- | --- | --- | --- |
+| `next_trains` | "When's the next inbound train from my station?" | Departures | Schedule plus trip updates | `station`, optional `to_station`, optional `direction` (`inbound` or `outbound`), optional `after` (24-hour `HH:MM`, default now), optional `limit` |
+| `train_status` | "Is my 5:40 on time?" | Departures | Schedule plus trip updates | `train_number`, `station`, optional `line` |
+| `line_status` | "Is the UP-N running normally?" | Line status | Alerts | `line` |
+| `train_location` | "Where is my train right now?" | Train location | Vehicle positions | `train_number`, optional `line` |
+| `find_station` | Station name lookups with fuzzy matching | Station lookup | Schedule | `query` |
+
+- **`train_status` reports, it does not judge.** It returns a train's scheduled and live time at a station. The server does not know where the rider is, so it does not say whether they will make the train. This also keeps the tool clear of the "no accuracy claims" rule.
+- **No either/or parameters.** `train_status` takes a train number. A rider who knows only a departure time gets the train number from `next_trains` with `after`, which returns it with every departure.
+- **Train numbers repeat across lines.** In the schedule checked on December 11, 2026, 161 of 770 train numbers appear on more than one line (for example, 100 on two lines). A train is identified by line plus number. `train_status` usually gets the line from `station`. When the number alone is not enough, the tool returns an `ambiguous` error listing the lines, and the caller repeats the call with `line`. Every departure in `next_trains` results includes its line.
+- **Which run:** a train number on a line runs once per service day. `train_status` reports the run in progress, or the next one if none is in progress, and states its service date in the result.
+- **Canceled and skipped trains are shown, not hidden.** A departure the realtime feed marks canceled, or a stop it marks skipped, appears in results with that status.
+- **Direction:** every departure is labeled inbound or outbound. Without `to_station` or `direction`, `next_trains` returns both directions.
+- **The station parameter is always called `station`** (or `to_station` for a destination).
+
+Data-handling rules:
+
+- **Station IDs are short codes,** like `CUS` for Chicago Union Station, `NAPERVILLE` and `CLYBOURN`. `find_station` maps names like "Union Station" to codes, and every tool that takes a station accepts either a name or a code by using the same lookup.
+- **Ambiguous station names are not guessed.** If a name matches more than one station closely, the tool returns the candidates and asks for one of them.
+- **Trip IDs encode the line and train number,** like `BNSF_BN1260_V2_B`. Riders know train numbers, so parse them out and accept them as input.
+- **Respect result size limits:** keep each tool result well under 25,000 tokens (the Claude Code limit). Use `limit` parameters and short fields.
+
+## 8. Failure behavior
+
+| Situation | Behavior |
+| --- | --- |
+| Realtime refresh fails, last good entry within the maximum age | Serve the last good entry. Its `SourceStamp` shows its true age |
+| Realtime refresh fails, no entry within the maximum age (or credentials revoked) | Tools that also use the schedule return scheduled times only, all labeled `scheduled`, with a notice that live data is unavailable. Tools that need realtime only (`line_status`, `train_location`) return an `unavailable` error |
+| A trip has no realtime entry, or its stop update is marked `NO_DATA` | Return its scheduled time, labeled `scheduled` |
+| A train number matches trains on more than one line | `ambiguous` error with the lines in `candidates` (see Tools) |
+| Realtime marks a trip canceled or a stop skipped | Return the departure with status `canceled` or `skipped`. Never present it as running |
+| Most realtime trips match nothing in the schedule | The built-in schedule is probably out of date. Return what does match, with a notice that the schedule may have changed |
+| Today is outside the schedule's calendar range | Schedule tools return an `unavailable` error. The schedule has expired and its times cannot be trusted |
+| Unknown station, line or train number | `not_found` error that names the input and, where possible, lists close matches in `candidates` |
+| Ambiguous station name | `ambiguous` error with the matching stations in `candidates` (see Tools) |
+| Schedule data missing, unreadable or of an unknown schema version | The server fails to start. Cloud Run keeps serving the previous revision |
+
+- **Errors are domain types.** Services raise `NotFound`, `Ambiguous` or `Unavailable`, all subclasses of `DomainError` (see Internal design). The registration wrapper turns them into the envelope's `error` field in one place.
+- **Error results never include times,** so they need no live/scheduled label. They use the same envelope as any other result, so they include the disclaimer and the sources they read.
+- The license can be revoked without notice. The fallback to scheduled times means the server degrades instead of failing when that happens.
+
+## 9. Testing
+
+Tests are written before the code they cover. No test touches the network.
+
+| Level | What it covers | How |
+| --- | --- | --- |
+| Domain | `ServiceDay` rules (past-midnight trips, clock-change days), `ServiceCalendar` rules (calendar exceptions), `TimeReading`, train number parsing | Plain unit tests, no fakes needed |
+| Services | Each rider question, including every row in Failure behavior | In-memory fakes for `ScheduleRepository` and `RealtimeFeed`, and a fixed `Clock` |
+| Adapters | Feed decoding and time conversion; schedule loading | Hand-built feed messages and a small hand-built GTFS zip, checked into the repo |
+| Pipeline contract | The pipeline's output loads in the server; the sanity checks reject bad input | Build from the fixture zip, load it with the server's `ScheduleRepository` adapter |
+| Cache | Expiry, single refresh under concurrent requests, last-good fallback and its maximum age, no retry within one time-to-live after a failure | Fixed clock and a fake feed that counts fetches |
+| Requirements | Every rule in section 2, for every tool | One parametrized test that walks the tool registry (below) |
+| HTTP | `/mcp` responds; every `/.well-known/*` path returns 404 | In-process test client against the real app |
+
+**Fixtures are synthetic.** Test feeds and the fixture zip are written by hand, with made-up stations and trains, not recorded from the upstream feeds. Copies of real feed data in a public repo could count as redistribution under the license, and small hand-built fixtures make each edge case deliberate.
+
+The requirements test calls each registered tool with its example input (see Tool registration), against the in-memory fakes, and checks:
+
+- both annotations are set;
+- the response has `sources` (each with a `last_updated`), the configured disclaimer, `notices` and `data`;
+- every time in `data` carries a `live` or `scheduled` label;
+- the tool description contains none of a list of banned words (for example "accurate", "reliable", "guaranteed", "real-time accurate", "official"). This makes the "no accuracy claims" rule checkable.
+
+One more test scans the server and pipeline source packages and fails if the upstream agency's name appears in them (see Secrets and config). It does not scan docs or the README, which may say where the data comes from.
+
+## 10. Claude connector compatibility
+
+Transport and auth are as in Architecture.
+
+| Constraint | Value |
+| --- | --- |
+| Tool timeout (claude.ai, Desktop) | 300 seconds |
+| Max tool result | About 150,000 characters (claude.ai); 25,000 tokens (Claude Code) |
+| Where requests come from | Anthropic's cloud, so the server must be public |
+
+- **Return 404 for every `/.well-known/*` path,** including path-specific ones like `/.well-known/oauth-protected-resource/mcp`. A 401 there makes claude.ai try OAuth sign-up and fail with "Couldn't register." SDK version 2.3.0 with no auth configured already returns 404 for these paths (checked December 11, 2026). Keep a test for it so an SDK upgrade cannot change it unnoticed.
+- **Host header:** the SDK rejects requests whose `Host` header is not on its allow-list, with status 421. The default list covers only local addresses, so the Cloud Run host name must be added through config or every request from Claude fails.
+- **TLS:** use Cloud Run's default `run.app` URL, which has a complete, publicly trusted certificate chain.
+- **Don't block** Anthropic's IP range `160.79.104.0/21`.
+- **Test order:** MCP Inspector, then Claude Code, then claude.ai. If the first two connect but claude.ai doesn't, the problem is sign-in discovery, not the server.
+
+## 11. Secrets and config
+
+All settings are environment variables, read once at startup into a single typed settings object. The composition root passes values from it to the parts that need them; no other code reads the environment.
+
+| Setting | Source |
+| --- | --- |
+| API token | Google Secret Manager, mapped to the `FEED_API_KEY` environment variable on the Cloud Run service. For local work, a `.env` file that git ignores |
+| Feed URLs | Environment variables |
+| Disclaimer text | Environment variable |
+| Agency time zone | Environment variable, default `America/Chicago` |
+| Realtime cache time-to-live | Environment variable, default 30 seconds, and never lower |
+| Upstream fetch timeout | Environment variable, default 5 seconds |
+| Maximum age of a last good realtime entry | Environment variable, default 5 minutes |
+| Schedule data location | Environment variable (path in the image) |
+| Allowed host names | Environment variable; a comma-separated list that must include the Cloud Run host name |
+| Pipeline access to Google Cloud | Workload Identity Federation from GitHub Actions; no stored key |
+
+- **Fail fast:** the server refuses to start if the disclaimer is empty, a feed URL is missing or the time-to-live is below 30 seconds.
+- Never commit credentials to the repo.
+- The upstream agency's name appears only in config values (feed URLs and disclaimer text), not in code, tool names or tool descriptions.
+
+## 12. Open decisions
+
+- **How cancellations appear:** no trip was canceled in the one feed sample taken. Watch the trip updates feed during a disruption to see whether canceled trains are marked `CANCELED`, dropped from the feed, or reported only as alerts. The `canceled` status in `Departure` depends on it.
+- **Cold-start time** on Cloud Run for the Python server. Measure it with the first deploy.
+- **Schedule size** is settled: a 424 KB zip, with `stop_times.txt` at 5.5 MB and about 70,000 rows. It fits in the image easily.
