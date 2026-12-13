@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task, in this session. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Create the project, its settings, the domain objects, the three ports and the test fakes.
+**Goal:** Create the project, its settings, the domain objects, the three ports and the test doubles.
 
-**Architecture:** Nothing runs yet. This plan produces the types and fakes every later plan builds on.
+**Architecture:** Nothing runs yet. This plan produces the types and test doubles every later plan builds on.
 
 **Spec:** `docs/design.md`
 
@@ -12,7 +12,7 @@
 
 **Needs:** None.
 
-**Done when:** `uv run pytest` passes, and `tests/fakes.py` provides `sample_schedule()`, `FakeFeed` and `FixedClock`.
+**Done when:** `uv run pytest` passes, and `tests/doubles.py` provides `sample_schedule()`, `InMemoryFeed` and `FixedClock`.
 
 **Tasks:** 1, 2, 3, 4, 5. Task numbers run across all five plans, so a reference such as "Task 5" means the same task everywhere.
 
@@ -50,7 +50,7 @@
 
 - Also `Settings.tz -> ZoneInfo` property.
 
-- [ ] **Step 1: Create the project.** `uv init --lib --name commuter-mcp --python 3.13`, then `uv add 'mcp>=2.3,<3' httpx gtfs-realtime-bindings pydantic-settings` and `uv add --dev pytest pytest-asyncio`. In `pyproject.toml` set `[tool.pytest.ini_options]` with `asyncio_mode = "auto"`, `testpaths = ["tests"]`, `pythonpath = ["."]` (so tests can `from tests.fakes import ...`).
+- [ ] **Step 1: Create the project.** `uv init --lib --name commuter-mcp --python 3.13`, then `uv add 'mcp>=2.3,<3' httpx gtfs-realtime-bindings pydantic-settings` and `uv add --dev pytest pytest-asyncio`. In `pyproject.toml` set `[tool.pytest.ini_options]` with `asyncio_mode = "auto"`, `testpaths = ["tests"]`, `pythonpath = ["."]` (so tests can `from tests.doubles import ...`).
 
 - [ ] **Step 2: Write `.env.example`** with every variable from the table and no secret. Fill the three feed URLs and two schedule URLs with the real upstream addresses from the local research notes ("Getting a key", newer API; the notes file is kept out of git). Leave `FEED_API_KEY=` empty. Set `DISCLAIMER` to the "not affiliated" line from the notes.
 
@@ -159,7 +159,7 @@ def test_value_objects_are_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError): Line("RED", "Red Line").id = "X"
 ```
 
-(`NOW` here is a local constant: `datetime(2027, 3, 10, 17, 15, tzinfo=ZoneInfo("America/Chicago"))`. Task 5 moves it to `tests/fakes.py`.)
+(`NOW` here is a local constant: `datetime(2027, 3, 10, 17, 15, tzinfo=ZoneInfo("America/Chicago"))`. Task 5 moves it to `tests/doubles.py`.)
 
 - [ ] **Step 2: Run** `uv run pytest tests/domain/test_model.py -v`. Expected: FAIL on import.
 - [ ] **Step 3: Implement** both modules as specified.
@@ -266,11 +266,11 @@ def test_empty_calendar_covers_nothing():
 
 ---
 
-### Task 5: Ports and test fakes
+### Task 5: Ports and test doubles
 
 **Files:**
-- Create: `src/commuter_mcp/ports.py`, `src/commuter_mcp/adapters/__init__.py`, `adapters/system_clock.py`, `tests/fakes.py`
-- Test: `tests/test_fakes.py`
+- Create: `src/commuter_mcp/ports.py`, `src/commuter_mcp/adapters/__init__.py`, `adapters/system_clock.py`, `tests/doubles.py`
+- Test: `tests/test_doubles.py`
 
 **Interfaces:**
 - Consumes: everything from Tasks 2 to 4.
@@ -295,22 +295,22 @@ class ScheduleRepository(Protocol):
 
 - `departures` returns only trains whose service runs on `day`, with `live=None`, sorted by scheduled time. With `to_station_id`, only trains that reach that station later on the same trip.
 - `SystemClock(tz: ZoneInfo).now()`.
-- Produces, in `tests/fakes.py`:
+- Produces, in `tests/doubles.py`:
 
 ```python
 TZ; NOW                                   # 2027-03-10T17:15 Central
 FixedClock(now: datetime = NOW)           # .now(); .advance(seconds)
-FakeFeed(trip_updates=(), positions=(), alerts=(), at: datetime = NOW)
+InMemoryFeed(trip_updates=(), positions=(), alerts=(), at: datetime = NOW)
     .calls: Counter[str]                  # fetch count by feed name
     .fail: bool                           # when True every method raises Unavailable
     .gate: asyncio.Event | None           # when set, methods wait on it before returning
-FakeSchedule(stations, lines, calendar, departures, published: datetime)
+InMemorySchedule(stations, lines, calendar, departures, published: datetime)
     # departures: a list of (Departure, later_station_ids) pairs; implements the port by filtering
-sample_schedule() -> FakeSchedule         # the trains from "Shared test fixture", as objects
+sample_schedule() -> InMemorySchedule         # the trains from "Shared test fixture", as objects
 dep(line, number, station, hhmm, *, direction="outbound", day=NOW.date(), terminates=False) -> Departure
 ```
 
-- [ ] **Step 1: Write the failing tests** for the fakes, so later tasks can trust them:
+- [ ] **Step 1: Write the failing tests** for the test doubles, so later tasks can trust them:
 
 ```python
 def test_sample_schedule_departures_at_central():
@@ -330,15 +330,15 @@ def test_sample_schedule_respects_calendar():
 def test_lines_for_train():
     assert sorted(sample_schedule().lines_for_train("100", ServiceDay(NOW.date(), TZ))) == ["BLUE", "RED"]
 
-async def test_fake_feed_counts_and_fails():
-    feed = FakeFeed()
+async def test_in_memory_feed_counts_and_fails():
+    feed = InMemoryFeed()
     await feed.alerts(); assert feed.calls["alerts"] == 1
     feed.fail = True
     with pytest.raises(Unavailable): await feed.alerts()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_fakes.py -v`. Expected: FAIL on import.
-- [ ] **Step 3: Implement** the ports, `SystemClock`, and the fakes. Replace the local `NOW` in `tests/domain/test_model.py` with the import.
+- [ ] **Step 2: Run** `uv run pytest tests/test_doubles.py -v`. Expected: FAIL on import.
+- [ ] **Step 3: Implement** the ports, `SystemClock`, and the test doubles. Replace the local `NOW` in `tests/domain/test_model.py` with the import.
 - [ ] **Step 4: Run** `uv run pytest -v`. Expected: all PASS.
-- [ ] **Step 5: Commit:** `feat: add ports, system clock and test fakes`.
+- [ ] **Step 5: Commit:** `feat: add ports, system clock and test doubles`.
 

@@ -4,13 +4,13 @@
 
 **Goal:** Build the services that answer rider questions: departures (`next_trains` and `train_status`), line status and train location.
 
-**Architecture:** Each service receives its ports through the constructor and combines the schedule with the live feeds. `next_trains` and `train_status` share one departures service. Everything is tested against the in-memory fakes with a fixed clock.
+**Architecture:** Each service receives its ports through the constructor and combines the schedule with the live feeds. `next_trains` and `train_status` share one departures service. Everything is tested against the in-memory test doubles with a fixed clock.
 
 **Spec:** `docs/design.md`
 
 **Shared reference:** `2026-12-11-commuter-mcp-0-overview.md` holds the tech stack, the global constraints, the file structure and the shared test fixture. Read it first; every task here assumes it.
 
-**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `FakeFeed`.
+**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `InMemoryFeed`.
 
 **Done when:** `uv run pytest` passes.
 
@@ -56,7 +56,7 @@ DeparturesService(schedule, feed, clock, stations: StationLookup)
   9. No departures left: empty list plus the notice `No departures found.`
 - Sources: the schedule stamp, plus the trip updates stamp when the feed answered.
 
-- [ ] **Step 1: Write the failing tests.** Put two helpers in `tests/fakes.py`. `svc(feed=None, clock=None)` builds the service over `sample_schedule()`, a `FixedClock()` and an empty `FakeFeed`. `update(line, number, stop_id, minutes_late, *, canceled=False, skipped=False, no_data=False)` builds a `TripUpdate` for today whose live time at `stop_id` is the sample schedule's time plus `minutes_late`. Results include tomorrow's trains once today's run out, so several tests look only at the first entries.
+- [ ] **Step 1: Write the failing tests.** Put two helpers in `tests/doubles.py`. `svc(feed=None, clock=None)` builds the service over `sample_schedule()`, a `FixedClock()` and an empty `InMemoryFeed`. `update(line, number, stop_id, minutes_late, *, canceled=False, skipped=False, no_data=False)` builds a `TripUpdate` for today whose live time at `stop_id` is the sample schedule's time plus `minutes_late`. Results include tomorrow's trains once today's run out, so several tests look only at the first entries.
 
 ```python
 def numbers(result): return [(d.line_id, d.train_number) for d in result.data["departures"]]
@@ -69,20 +69,20 @@ async def test_lists_upcoming_non_terminating_trains_in_time_order():
     assert [s.name for s in r.sources] == ["schedule", "trip_updates"]
 
 async def test_live_time_applied_and_reorders():
-    feed = FakeFeed(trip_updates=(update("RED", "101", "CENTRAL", 10),))
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 10),))
     d = (await svc(feed).next_trains("CENTRAL")).data["departures"]
     assert [(x.line_id, x.train_number) for x in d][:2] == [("BLUE", "100"), ("RED", "101")]
     assert d[1].live == TimeReading(datetime(2027, 3, 10, 17, 50, tzinfo=TZ), "live")
     assert d[1].scheduled.source == "scheduled"
 
 async def test_canceled_and_skipped_are_shown_with_status():
-    feed = FakeFeed(trip_updates=(update("RED", "101", "CENTRAL", 0, canceled=True),
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 0, canceled=True),
                                   update("BLUE", "100", "CENTRAL", 0, skipped=True)))
     d = (await svc(feed).next_trains("CENTRAL")).data["departures"]
     assert [(x.train_number, x.status, x.live) for x in d[:2]] == [("101", "canceled", None), ("100", "skipped", None)]
 
 async def test_no_data_stop_keeps_scheduled_time():
-    feed = FakeFeed(trip_updates=(update("RED", "101", "CENTRAL", 0, no_data=True),))
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 0, no_data=True),))
     assert (await svc(feed).next_trains("CENTRAL")).data["departures"][0].live is None
 
 async def test_to_station_direction_limit_and_after():
@@ -93,17 +93,17 @@ async def test_to_station_direction_limit_and_after():
     assert numbers(await s.next_trains("CENTRAL", after="18:30"))[0] == ("RED", "103")
 
 async def test_feed_down_falls_back_to_scheduled_with_notice():
-    feed = FakeFeed(); feed.fail = True
+    feed = InMemoryFeed(); feed.fail = True
     r = await svc(feed).next_trains("CENTRAL")
     assert numbers(r)[0] == ("RED", "101") and [s.name for s in r.sources] == ["schedule"]
     assert r.notices == ("Live data is unavailable; times are scheduled.",)
 
 async def test_update_for_unscheduled_train_is_ignored():
-    feed = FakeFeed(trip_updates=(update("RED", "777", "CENTRAL", 5),))
+    feed = InMemoryFeed(trip_updates=(update("RED", "777", "CENTRAL", 5),))
     assert ("RED", "777") not in numbers(await svc(feed).next_trains("CENTRAL"))
 
 async def test_skew_notice_when_most_updates_match_nothing():
-    feed = FakeFeed(trip_updates=tuple(update("RED", str(n), "CENTRAL", 0) for n in (701, 702, 703, 704, 101)))
+    feed = InMemoryFeed(trip_updates=tuple(update("RED", str(n), "CENTRAL", 0) for n in (701, 702, 703, 704, 101)))
     assert "The schedule may have changed; some trains may be missing." in (await svc(feed).next_trains("CENTRAL")).notices
 
 @pytest.mark.parametrize("kwargs", [{"direction": "outbound"}, {"to_station": "NORTHFIELD"}])
@@ -150,7 +150,7 @@ async def test_unknown_station_passes_through():
 
 ```python
 async def test_reports_scheduled_and_live_time():
-    feed = FakeFeed(trip_updates=(update("RED", "101", "NORTHGATE", 6),))
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "NORTHGATE", 6),))
     r = await svc(feed).train_status("101", "North Gate")
     t = r.data["train"]
     assert (t.line_id, t.service_date, t.status) == ("RED", NOW.date(), "running")
@@ -218,11 +218,11 @@ TrainLocationService(schedule, feed, clock)
 - `line_status`: alerts whose `line_ids` contain the line. No alerts gives an empty list and the notice `No alerts are posted for this line.` It never says the line is running normally. Sources: the alerts stamp only. `Unavailable` from the feed passes through.
 - `train_location`: positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. None: `NotFound("No train <n> in the schedule.")` if `lines_for_train` is empty for today, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
 
-- [ ] **Step 1: Write the failing tests.** Add to `tests/fakes.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `FakeFeed` with those positions, and a `FixedClock()`.
+- [ ] **Step 1: Write the failing tests.** Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `InMemoryFeed` with those positions, and a `FixedClock()`.
 
 ```python
 async def test_line_status_filters_by_line_and_accepts_name():
-    feed = FakeFeed(alerts=(Alert("1", ("RED",), (), "Track work", "Expect delays.", None),
+    feed = InMemoryFeed(alerts=(Alert("1", ("RED",), (), "Track work", "Expect delays.", None),
                             Alert("2", ("BLUE",), (), "Elevator out", "At Harbor Point.", "https://x")))
     r = await LineStatusService(sample_schedule(), feed).line_status("red line")
     assert r.data["line"].id == "RED"
@@ -230,15 +230,15 @@ async def test_line_status_filters_by_line_and_accepts_name():
     assert [s.name for s in r.sources] == ["alerts"]
 
 async def test_line_status_no_alerts_gives_notice_not_a_claim():
-    r = await LineStatusService(sample_schedule(), FakeFeed()).line_status("BLUE")
+    r = await LineStatusService(sample_schedule(), InMemoryFeed()).line_status("BLUE")
     assert r.data["alerts"] == [] and r.notices == ("No alerts are posted for this line.",)
 
 @pytest.mark.parametrize("line", ["green", "", "  "])
 async def test_line_status_unknown_or_blank_line(line):
-    with pytest.raises(NotFound): await LineStatusService(sample_schedule(), FakeFeed()).line_status(line)
+    with pytest.raises(NotFound): await LineStatusService(sample_schedule(), InMemoryFeed()).line_status(line)
 
 async def test_line_status_feed_down_is_unavailable():
-    feed = FakeFeed(); feed.fail = True
+    feed = InMemoryFeed(); feed.fail = True
     with pytest.raises(Unavailable): await LineStatusService(sample_schedule(), feed).line_status("RED")
 
 async def test_location_reports_position_with_live_label():

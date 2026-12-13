@@ -139,7 +139,7 @@ def register_tools(registry: ToolRegistry, services: Services) -> None
   - `train_location`: `Last reported position of a train, by train number. Pass the line when the same train number runs on more than one line.`
   - `find_station`: `Look up stations by name or code. Returns the closest matches with their codes.`
 
-- [ ] **Step 1: Write the failing tests.** In `tests/fakes.py` add `sample_services(feed=None, clock=None) -> Services` over `sample_schedule()`, and a `sample_feed()` holding a trip update for RED 101 at CENTRAL (2 minutes late), a position for RED 101 and one RED alert, so every example input succeeds. In `tests/test_requirements.py`, `build_registry(feed=None, expired=False)` returns a registry with the five tools over `sample_services`, using `sample_feed()` by default and a clock set to 2028-02-01 when `expired` is true; `REGISTRY = build_registry()`, and `SERVER` is an `MCPServer` with `REGISTRY` installed. If the SDK raises on invalid arguments where the handler test expects `is_error`, assert the raise instead; the requirement is only that bad input never reaches the service.
+- [ ] **Step 1: Write the failing tests.** In `tests/doubles.py` add `sample_services(feed=None, clock=None) -> Services` over `sample_schedule()`, and a `sample_feed()` holding a trip update for RED 101 at CENTRAL (2 minutes late), a position for RED 101 and one RED alert, so every example input succeeds. In `tests/test_requirements.py`, `build_registry(feed=None, expired=False)` returns a registry with the five tools over `sample_services`, using `sample_feed()` by default and a clock set to 2028-02-01 when `expired` is true; `REGISTRY = build_registry()`, and `SERVER` is an `MCPServer` with `REGISTRY` installed. If the SDK raises on invalid arguments where the handler test expects `is_error`, assert the raise instead; the requirement is only that bad input never reaches the service.
 
 ```python
 # tests/tools/test_handlers.py
@@ -185,7 +185,7 @@ def test_description_makes_no_accuracy_claims(spec):
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
 async def test_error_results_keep_the_envelope(spec):
-    feed = FakeFeed(); feed.fail = True
+    feed = InMemoryFeed(); feed.fail = True
     env = await build_registry(feed, expired=True).call(spec.name, spec.example)
     assert env["disclaimer"] == "Not affiliated." and ("data" in env) != ("error" in env)
 
@@ -278,7 +278,7 @@ def test_agency_name_is_not_in_source():
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_app.py tests/test_source_scan.py -v`. Expected: `test_app.py` FAILS on import.
-- [ ] **Step 3: Implement** `app.py`. Move `BASE` from `tests/test_settings.py` into `tests/fakes.py` and import it in both test files.
+- [ ] **Step 3: Implement** `app.py`. Move `BASE` from `tests/test_settings.py` into `tests/doubles.py` and import it in both test files.
 - [ ] **Step 4: Run** `uv run pytest -v`. Expected: the whole suite PASSES.
 - [ ] **Step 5: Run against the real feeds, by hand.** Copy the five URL lines and `DISCLAIMER` from `.env.example` into `.env` (the key is already there). Then:
 

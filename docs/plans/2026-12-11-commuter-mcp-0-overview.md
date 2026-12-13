@@ -19,7 +19,7 @@ The work is split into five plans. Each one ends with a passing test suite and m
 | 1 | `2026-12-11-commuter-mcp-1-foundation.md` | Foundation | 1, 2, 3, 4, 5 | 5 | None. |
 | 2 | `2026-12-11-commuter-mcp-2-schedule.md` | Schedule Data | 6, 7, 8 | 3 | Plan 1 (Foundation). |
 | 3 | `2026-12-11-commuter-mcp-3-realtime.md` | Realtime Feeds | 9, 15 | 2 | Plan 1 (Foundation). Independent of Plan 2; the two can be done in either order. |
-| 4 | `2026-12-11-commuter-mcp-4-services.md` | Services | 10, 11, 12 | 3 | Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `FakeFeed`. |
+| 4 | `2026-12-11-commuter-mcp-4-services.md` | Services | 10, 11, 12 | 3 | Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `InMemoryFeed`. |
 | 5 | `2026-12-11-commuter-mcp-5-tools-and-server.md` | Tools and Server | 13, 14, 16 | 3 | Plans 1, 2, 3 and 4. |
 
 Plans 2 and 3 do not depend on each other. Plan 4 needs Plan 1 and the station lookup from Plan 2. Plan 5 needs all four before it.
@@ -69,7 +69,7 @@ src/commuter_mcp/
   tools/handlers.py        the five tool handlers
   app.py                   composition root and ASGI app
 tests/
-  fakes.py                 FixedClock, FakeFeed, FakeSchedule, builders
+  doubles.py               FixedClock, InMemoryFeed, InMemorySchedule, builders
   conftest.py              fixture zip and built SQLite file
   fixtures/gtfs/*.txt      hand-built GTFS files
   domain/ services/ adapters/ schedule/ tools/   one test file per source file
@@ -101,4 +101,4 @@ Trips (`direction_id` 1 is inbound, toward `CENTRAL`):
 | `BLUE_BL102_V1_A` | `WK` | 1 | HARBOR 17:05:00, LAKESIDE 17:20:00, CENTRAL 17:50:00 |
 | `RED_RD901_V1_A` | `WE` | 0 | CENTRAL 10:00:00, NORTHGATE 10:20:00, NORTHFIELD 10:30:00 |
 
-Train number 100 is on both lines on purpose. The default test time is Wednesday `2027-03-10T17:15:00` Central (`NOW` in `tests/fakes.py`).
+Train number 100 is on both lines on purpose. The default test time is Wednesday `2027-03-10T17:15:00` Central (`NOW` in `tests/doubles.py`).
