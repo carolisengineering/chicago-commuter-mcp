@@ -76,7 +76,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | `RealtimeFeed` | `trip_updates()`, `vehicle_positions()`, `alerts()` | Each returns a `FeedSnapshot`: the parsed items plus the feed's `SourceStamp`. Each raises `Unavailable` when there is nothing usable to return |
 | `ScheduleRepository` | `stations()`, `lines()`, `calendar()`, `departures(station, service_day, to_station=None)`, `lines_for_train(train_number, service_day)`, `stamp()` | `calendar()` returns the `ServiceCalendar`. `departures` returns scheduled `Departure` objects with no live time. `lines_for_train` returns the lines a train number runs on that day. `stamp()` returns the schedule's `SourceStamp` |
 
-- `RealtimeFeed` is one interface with three methods, not three interfaces. One upstream client serves all three feeds with the same auth, and a three-method fake is still trivial to write.
+- `RealtimeFeed` is one interface with three methods, not three interfaces. One upstream client serves all three feeds with the same auth, and a three-method test double is still trivial to write.
 
 **The cache is a wrapper around the feed**
 
@@ -242,17 +242,17 @@ Tests are written before the code they cover. No test touches the network.
 
 | Level | What it covers | How |
 | --- | --- | --- |
-| Domain | `ServiceDay` rules (past-midnight trips, clock-change days), `ServiceCalendar` rules (calendar exceptions), `TimeReading`, train number parsing | Plain unit tests, no fakes needed |
-| Services | Each rider question, including every row in Failure behavior | In-memory fakes for `ScheduleRepository` and `RealtimeFeed`, and a fixed `Clock` |
+| Domain | `ServiceDay` rules (past-midnight trips, clock-change days), `ServiceCalendar` rules (calendar exceptions), `TimeReading`, train number parsing | Plain unit tests, no test doubles needed |
+| Services | Each rider question, including every row in Failure behavior | In-memory test doubles for `ScheduleRepository` and `RealtimeFeed`, and a fixed `Clock` |
 | Adapters | Feed decoding and time conversion; schedule loading | Hand-built feed messages and a small hand-built GTFS zip, checked into the repo |
 | Pipeline contract | The pipeline's output loads in the server; the sanity checks reject bad input | Build from the fixture zip, load it with the server's `ScheduleRepository` adapter |
-| Cache | Expiry, single refresh under concurrent requests, last-good fallback and its maximum age, no retry within one time-to-live after a failure | Fixed clock and a fake feed that counts fetches |
+| Cache | Expiry, single refresh under concurrent requests, last-good fallback and its maximum age, no retry within one time-to-live after a failure | Fixed clock and an in-memory feed that counts fetches |
 | Requirements | Every rule in section 2, for every tool | One parametrized test that walks the tool registry (below) |
 | HTTP | `/mcp` responds; every `/.well-known/*` path returns 404 | In-process test client against the real app |
 
 **Fixtures are synthetic.** Test feeds and the fixture zip are written by hand, with made-up stations and trains, not recorded from the upstream feeds. Copies of real feed data in a public repo could count as redistribution under the license, and small hand-built fixtures make each edge case deliberate.
 
-The requirements test calls each registered tool with its example input (see Tool registration), against the in-memory fakes, and checks:
+The requirements test calls each registered tool with its example input (see Tool registration), against the in-memory test doubles, and checks:
 
 - both annotations are set;
 - the response has `sources` (each with a `last_updated`), the configured disclaimer, `notices` and `data`;

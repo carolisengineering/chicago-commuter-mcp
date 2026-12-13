@@ -1,0 +1,30 @@
+[project]
+name = "commuter-mcp"
+version = "0.1.0"
+description = "MCP server that answers commuter rail riders' questions from GTFS schedule and realtime data"
+authors = [
+    { name = "carolisengineering" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "gtfs-realtime-bindings>=3.0.0",
+    "httpx>=0.29.0",
+    "mcp>=2.3,<3",
+    "pydantic-settings>=2.16.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
