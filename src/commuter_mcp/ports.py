@@ -1,4 +1,4 @@
-"""The interfaces services depend on. Adapters implement them; tests use in-memory fakes."""
+"""The interfaces services depend on. Adapters implement them; tests use in-memory test doubles."""
 
 from collections.abc import Sequence
 from datetime import datetime

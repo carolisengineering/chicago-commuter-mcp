@@ -1,7 +1,7 @@
 """In-memory stand-ins for the ports, plus the sample schedule every service test uses.
 
 The sample data is invented. It mirrors tests/fixtures/gtfs (see the plan overview),
-so the SQLite repository can be checked against this fake.
+so the SQLite repository can be checked against this in-memory schedule.
 """
 
 import asyncio
@@ -43,7 +43,7 @@ class FixedClock:
         self._now += timedelta(seconds=seconds)
 
 
-class FakeFeed:
+class InMemoryFeed:
     def __init__(
         self,
         trip_updates: Sequence[TripUpdate] = (),
@@ -80,7 +80,7 @@ class FakeFeed:
 
 
 @dataclass(frozen=True)
-class FakeTrip:
+class TripTemplate:
     service_id: str
     line_id: str
     train_number: str
@@ -89,13 +89,13 @@ class FakeTrip:
     stops: tuple[tuple[str, str], ...]  # (station_id, schedule time), in stop order
 
 
-class FakeSchedule:
+class InMemorySchedule:
     def __init__(
         self,
         stations: Sequence[Station],
         lines: Sequence[Line],
         calendar: ServiceCalendar,
-        trips: Sequence[FakeTrip],
+        trips: Sequence[TripTemplate],
         published: datetime = PUBLISHED,
     ) -> None:
         self._stations = tuple(stations)
@@ -113,7 +113,7 @@ class FakeSchedule:
     def calendar(self) -> ServiceCalendar:
         return self._calendar
 
-    def _running(self, day: ServiceDay) -> list[FakeTrip]:
+    def _running(self, day: ServiceDay) -> list[TripTemplate]:
         services = self._calendar.services_on(day.date)
         return [trip for trip in self._trips if trip.service_id in services]
 
@@ -149,7 +149,7 @@ class FakeSchedule:
         return SourceStamp("schedule", self._published)
 
 
-def sample_schedule() -> FakeSchedule:
+def sample_schedule() -> InMemorySchedule:
     start, end = date(2027, 1, 4), date(2027, 12, 31)
     calendar = ServiceCalendar(
         weekly=(
@@ -170,23 +170,23 @@ def sample_schedule() -> FakeSchedule:
     )
     lines = (Line("RED", "Red Line"), Line("BLUE", "Blue Line"))
 
-    def red_out(service: str, number: str, *times: str) -> FakeTrip:
-        return FakeTrip(service, "RED", number, "outbound", "Northfield",
+    def red_out(service: str, number: str, *times: str) -> TripTemplate:
+        return TripTemplate(service, "RED", number, "outbound", "Northfield",
                         tuple(zip(("CENTRAL", "NORTHGATE", "NORTHFIELD"), times)))
 
     trips = (
-        FakeTrip("WK", "RED", "100", "inbound", "Central Terminal",
+        TripTemplate("WK", "RED", "100", "inbound", "Central Terminal",
                  (("NORTHFIELD", "17:00:00"), ("NORTHGATE", "17:10:00"), ("CENTRAL", "17:30:00"))),
         red_out("WK", "101", "17:40:00", "18:00:00", "18:10:00"),
         red_out("WK", "103", "18:40:00", "19:00:00", "19:10:00"),
         red_out("WK", "199", "24:40:00", "25:00:00", "25:10:00"),
-        FakeTrip("WK", "BLUE", "100", "outbound", "Harbor Point",
+        TripTemplate("WK", "BLUE", "100", "outbound", "Harbor Point",
                  (("CENTRAL", "17:45:00"), ("LAKESIDE", "18:05:00"), ("HARBOR", "18:20:00"))),
-        FakeTrip("WK", "BLUE", "102", "inbound", "Central Terminal",
+        TripTemplate("WK", "BLUE", "102", "inbound", "Central Terminal",
                  (("HARBOR", "17:05:00"), ("LAKESIDE", "17:20:00"), ("CENTRAL", "17:50:00"))),
         red_out("WE", "901", "10:00:00", "10:20:00", "10:30:00"),
     )
-    return FakeSchedule(stations, lines, calendar, trips)
+    return InMemorySchedule(stations, lines, calendar, trips)
 
 
 def dep(
