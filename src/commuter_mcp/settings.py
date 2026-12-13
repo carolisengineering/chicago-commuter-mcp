@@ -13,7 +13,7 @@ MIN_REALTIME_TTL_SECONDS = 30
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    feed_api_key: str = Field(min_length=1)
+    feed_api_key: str = Field(min_length=1, repr=False)  # kept out of repr so a stray log line cannot leak it
     feed_trip_updates_url: str = Field(min_length=1)
     feed_vehicle_positions_url: str = Field(min_length=1)
     feed_alerts_url: str = Field(min_length=1)
