@@ -63,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int   # python -m commuter_mcp.sc
 
 - `build_schedule` strips every field and header, writes to a temporary file and renames it into place, and uses `shapes.txt` and fare files for nothing.
 - `check_schedule` raises `ScheduleRejected` when: there are no stations; there are no departures; `today` is outside the calendar range; or, with `previous`, stations or departures fall below 80% of the previous count.
-- `main` reads `SCHEDULE_ZIP_URL` and `SCHEDULE_PUBLISHED_URL` from `Settings`, downloads both with httpx, builds, checks against today's date, and prints the summary. Exit code 1 on `ScheduleRejected`. It has no automated test for the download; Task 16 runs it by hand.
+- `main` reads `SCHEDULE_ZIP_URL` and `SCHEDULE_PUBLISHED_URL` from `BuildSettings` (which needs no feed settings), downloads both with httpx, builds, checks against today's date, and prints the summary. Exit code 1 on `ScheduleRejected`. It has no automated test for the download; Task 16 runs it by hand.
 - Produces, in `conftest.py`: fixtures `gtfs_zip(tmp_path) -> Path` (zips `tests/fixtures/gtfs`) and `schedule_db(gtfs_zip, tmp_path) -> Path` (built with `published_at` of `2027-03-09T02:20:03` Central).
 
 - [ ] **Step 1: Write the fixture files** exactly as in "Shared test fixture", plus `trips.txt` headsigns (`Central Terminal` for inbound, the last stop's name for outbound) and `stop_sequence` starting at 1.
@@ -202,7 +202,7 @@ def test_refuses_missing_file_and_unknown_version(schedule_db, tmp_path):
 - Produces:
 
 ```python
-StationLookup(schedule: ScheduleRepository)
+StationLookup(schedule: ScheduleRepository, aliases: Mapping[str, str] | None = None)   # alias name -> station ID
     .resolve(query: str) -> Station              # raises NotFound or Ambiguous, both with station names as candidates
     .search(query: str, limit: int = 5) -> ToolResult   # data: {"query": str, "stations": [Station, ...]}
 ```
@@ -210,10 +210,12 @@ StationLookup(schedule: ScheduleRepository)
 - Matching, on text lowercased with punctuation and the word "station" removed:
   - score 1.0 when the query equals a station's code or name;
   - score 0.9 when every query word is the start of a word in the name, in order (so `north` scores 0.9 against both `North Gate` and `Northfield`);
+  - score 0.9 too when the query and name have the same letters with different spacing (`la salle` for `LaSalle`);
   - otherwise `difflib.SequenceMatcher` ratio against the name.
+  - A configured alias counts as another name for its station. Apostrophes are dropped, not turned into spaces.
 - A query with no words left after cleaning matches nothing.
-- `resolve`: keep scores of 0.6 or more. None: `NotFound`, with the three closest names as candidates. Top score is 1.0, or beats the second by 0.15 or more: return it. Otherwise `Ambiguous` with up to five names, best first.
-- `search` returns matches scoring 0.6 or more, best first, with `sources=(schedule.stamp(),)`. It never raises for no match; it returns an empty list and the notice `No station matched "<query>".`
+- `resolve`: keep scores of 0.75 or more (raised from 0.6 after a check against real station names). None: `NotFound`, with up to three names scoring 0.5 or more as candidates. Top score is 1.0, or beats the second by 0.15 or more: return it. Otherwise `Ambiguous` with up to five names, best first.
+- `search` returns matches scoring 0.75 or more, best first, with `sources=(schedule.stamp(),)`. It never raises for no match; it returns an empty list and the notice `No station matched "<query>".`
 
 - [ ] **Step 1: Write the failing tests**
 

@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from commuter_mcp.settings import Settings
+from commuter_mcp.settings import BuildSettings, Settings
 
 BASE = dict(
     feed_api_key="k",
@@ -47,3 +47,27 @@ def test_allowed_hosts_splits_commas(monkeypatch):
 def test_repr_does_not_show_the_api_key():
     s = make(feed_api_key="super-secret-token")
     assert "super-secret-token" not in repr(s) and "super-secret-token" not in str(s)
+
+
+def test_station_aliases_parse_from_text(monkeypatch):
+    monkeypatch.setenv("STATION_ALIASES", "downtown=CENTRAL, the point = HARBOR,")
+    assert make().station_aliases == {"downtown": "CENTRAL", "the point": "HARBOR"}
+
+
+def test_station_aliases_default_to_none_and_reject_bad_entries(monkeypatch):
+    assert make().station_aliases == {}
+    monkeypatch.setenv("STATION_ALIASES", "downtown")
+    with pytest.raises(ValidationError):
+        make()
+
+
+def test_build_settings_need_only_the_schedule_urls(monkeypatch):
+    for name in ("FEED_API_KEY", "FEED_TRIP_UPDATES_URL", "FEED_VEHICLE_POSITIONS_URL", "FEED_ALERTS_URL", "DISCLAIMER"):
+        monkeypatch.delenv(name, raising=False)
+    s = BuildSettings(_env_file=None, schedule_zip_url="https://x/z", schedule_published_url="https://x/p")
+    assert s.tz == ZoneInfo("America/Chicago")
+    with pytest.raises(ValidationError):
+        BuildSettings(_env_file=None, schedule_zip_url="https://x/z", schedule_published_url="")
+    with pytest.raises(ValidationError):
+        BuildSettings(_env_file=None, schedule_zip_url="https://x/z", schedule_published_url="https://x/p",
+                      agency_timezone="Mars/Base")

@@ -7,9 +7,9 @@ from commuter_mcp.domain.service_calendar import ServiceCalendar
 from tests.doubles import InMemorySchedule, sample_schedule
 
 
-def lookup_over(*stations: tuple[str, str]) -> StationLookup:
+def lookup_over(*stations: tuple[str, str], aliases: dict[str, str] | None = None) -> StationLookup:
     made = [Station(station_id, name, ()) for station_id, name in stations]
-    return StationLookup(InMemorySchedule(made, (), ServiceCalendar((), ()), ()))
+    return StationLookup(InMemorySchedule(made, (), ServiceCalendar((), ()), ()), aliases or {})
 
 
 @pytest.fixture
@@ -51,10 +51,14 @@ def test_query_with_no_words_left_is_not_found_with_no_candidates(lookup, query)
     assert e.value.candidates == ()
 
 
-def test_not_found_suggests_the_three_closest_names(lookup):
+def test_not_found_suggests_only_names_that_are_somewhat_close():
+    lookup = lookup_over(("ZION", "Zion"), ("KEDZIE", "Kedzie"), ("HAZEL", "Hazel Crest"), ("LAKE", "Lakeside"))
     with pytest.raises(NotFound) as e:
-        lookup.resolve("zzzzqq")
-    assert len(e.value.candidates) == 3
+        lookup.resolve("kenzo")
+    assert e.value.candidates == ("Kedzie",)
+    with pytest.raises(NotFound) as e:
+        lookup.resolve("zzz")
+    assert e.value.candidates == ()
 
 
 def test_a_small_typo_still_resolves(lookup):
@@ -91,11 +95,19 @@ def test_two_stations_with_the_same_name_are_ambiguous_and_told_apart():
     assert lookup.resolve("ROSE_B").id == "ROSE_B"
 
 
-def test_a_weak_match_without_a_clear_lead_is_ambiguous():
+def test_a_weak_fuzzy_match_is_only_a_suggestion():
     lookup = lookup_over(("WP", "West Pine"), ("PG", "Pine Grove"), ("OTHER", "Elsewhere"))
-    with pytest.raises(Ambiguous) as e:
+    with pytest.raises(NotFound) as e:
         lookup.resolve("grove pine")
-    assert set(e.value.candidates) == {"West Pine", "Pine Grove"}
+    assert e.value.candidates == ("West Pine", "Pine Grove")
+    assert lookup.search("grove pine").data["stations"] == []
+
+
+def test_two_close_fuzzy_matches_are_ambiguous():
+    lookup = lookup_over(("A", "Glenwood East"), ("B", "Glenwood West"), ("OTHER", "Elsewhere"))
+    with pytest.raises(Ambiguous) as e:
+        lookup.resolve("glenwod est")
+    assert set(e.value.candidates) == {"Glenwood East", "Glenwood West"}
 
 
 def test_overlong_query_is_not_found_without_being_echoed(lookup):
@@ -105,3 +117,44 @@ def test_overlong_query_is_not_found_without_being_echoed(lookup):
     assert len(e.value.message) < 200 and e.value.candidates == ()
     r = lookup.search(query)
     assert r.data["stations"] == [] and len(r.notices[0]) < 200
+
+
+def test_apostrophes_are_dropped_not_split():
+    lookup = lookup_over(("OB", "O'Brien"), ("BR", "Brien"), ("OTHER", "Elsewhere"))
+    assert lookup.resolve("obrien").id == "OB"
+    assert lookup.resolve("O\u2019Brien").id == "OB"
+    assert lookup.resolve("o'brien station").id == "OB"
+
+
+def test_alias_resolves_to_its_station():
+    lookup = lookup_over(("OTC", "Transport Center"), ("GLEN", "Glenview"), ("JOL", "Joliet"),
+                         aliases={"Ogilvie": "OTC", "north western": "OTC"})
+    assert lookup.resolve("ogilvie").id == "OTC"
+    assert lookup.resolve("Ogilvie Station").id == "OTC"
+    assert lookup.resolve("North-Western").id == "OTC"
+    assert [s.id for s in lookup.search("ogilvie").data["stations"]] == ["OTC"]
+
+
+def test_alias_matches_by_word_prefix_like_a_name():
+    lookup = lookup_over(("OTC", "Transport Center"), ("JOL", "Joliet"), aliases={"ogilvie": "OTC"})
+    assert lookup.resolve("ogil").id == "OTC"
+
+
+def test_alias_for_a_station_that_is_not_in_the_schedule_is_ignored():
+    lookup = lookup_over(("JOL", "Joliet"), aliases={"ogilvie": "GONE"})
+    with pytest.raises(NotFound):
+        lookup.resolve("ogilvie")
+
+
+def test_a_station_matched_by_name_and_alias_is_listed_once():
+    lookup = lookup_over(("NG", "North Gate"), ("NF", "Northfield"), aliases={"north end": "NF"})
+    with pytest.raises(Ambiguous) as e:
+        lookup.resolve("north")
+    assert e.value.candidates == ("North Gate", "Northfield")
+
+
+def test_spacing_differences_still_match():
+    lookup = lookup_over(("LSS", "LaSalle Street"), ("OH", "O'Hare Transfer"), ("LISLE", "Lisle"), ("HARVEY", "Harvey"))
+    assert lookup.resolve("la salle").id == "LSS"
+    assert lookup.resolve("o hare").id == "OH"
+    assert StationLookup(sample_schedule()).resolve("northgate").id == "NORTHGATE"

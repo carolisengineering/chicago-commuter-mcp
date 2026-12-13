@@ -93,7 +93,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | Line status | `ScheduleRepository`, `RealtimeFeed` |
 | Train location | `ScheduleRepository`, `RealtimeFeed` |
 
-- **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once.
+- **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once. It tries, in order: an exact station code, name or configured alias; the start of each word; the same letters with different spacing; then fuzzy matching, which must score 0.75 or more to count as a match. Station aliases come from config, because they are specific to the agency.
 
 **Domain errors**
 
@@ -186,7 +186,7 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 - **Terminating trains:** the output marks each trip's last stop. `next_trains` leaves out trains that end at the station; `train_status` includes them.
 - **"Published" file:** it sits beside the static zip, needs no auth, and holds one timestamp in Central time. The job compares it with the timestamp of its last build.
 - **Parsing quirks:** the static files pad values with a space after each comma, so the job strips every field. There is no `feed_info.txt`; the "published" file is the only version marker.
-- **Sanity checks before deploy.** The job fails, and deploys nothing, if the processed schedule looks wrong: no stations, no stop times, a calendar that does not cover today, or a station or departure count that drops sharply from the previous build.
+- **Sanity checks before deploy.** The job fails, and deploys nothing, if the processed schedule looks wrong: no stations, no stop times, a calendar that does not cover today, a station or departure count that drops sharply from the previous build, or more than 1% of stop times naming a trip or stop the zip does not define. A missing column, a short row or an unreadable date, time or number also fails the build, with the file and line named.
 - **Failures must be seen.** A failed job sends a notification. GitHub also turns off scheduled workflows in a repo with no activity for 60 days, so the job needs a keep-alive or a monthly check that it is still running.
 - **Pipeline credentials:** the job signs in to Google Cloud with Workload Identity Federation, so no long-lived Google key is stored in GitHub. If the static download needs the API key, it is a GitHub Actions secret.
 
@@ -292,9 +292,12 @@ All settings are environment variables, read once at startup into a single typed
 | Maximum age of a last good realtime entry | Environment variable, default 5 minutes |
 | Schedule data location | Environment variable (path in the image) |
 | Allowed host names | Environment variable; a comma-separated list that must include the Cloud Run host name |
+| Station aliases | Environment variable `STATION_ALIASES`; `name=STATION_ID` pairs separated by commas, for names riders use that are not part of a station's name. Default none |
+| Schedule download URLs | Environment variables, read only by the schedule builder |
 | Pipeline access to Google Cloud | Workload Identity Federation from GitHub Actions; no stored key |
 
 - **Fail fast:** the server refuses to start if the disclaimer is empty, a feed URL is missing or the time-to-live is below 30 seconds.
+- **Two settings objects:** the server's and the schedule builder's. The builder reads only the two schedule URLs and the time zone, so the pipeline needs no feed credentials. Both share the time zone setting.
 - Never commit credentials to the repo.
 - The upstream agency's name appears only in config values (feed URLs and disclaimer text), not in code, tool names or tool descriptions.
 

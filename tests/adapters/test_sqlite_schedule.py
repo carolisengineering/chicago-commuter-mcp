@@ -83,3 +83,16 @@ def test_refuses_a_file_that_is_not_sqlite(tmp_path):
 def test_file_is_opened_read_only(schedule_db, repo):
     with pytest.raises(sqlite3.OperationalError):
         repo._con.execute("DELETE FROM stations")
+
+
+def test_refuses_a_file_with_a_damaged_page_it_would_not_read_at_startup(schedule_db):
+    con = sqlite3.connect(schedule_db)
+    (page_size,) = con.execute("PRAGMA page_size").fetchone()
+    (root,) = con.execute("SELECT rootpage FROM sqlite_master WHERE name='departures_by_train'").fetchone()
+    con.close()
+    data = bytearray(schedule_db.read_bytes())
+    start = (root - 1) * page_size
+    data[start : start + page_size] = bytes(range(256)) * (page_size // 256)
+    schedule_db.write_bytes(data)
+    with pytest.raises(ScheduleUnreadable):
+        SqliteScheduleRepository(schedule_db, TZ)
