@@ -10,13 +10,22 @@ from tests.doubles import PUBLISHED
 GTFS_DIR = Path(__file__).parent / "fixtures" / "gtfs"
 
 
-@pytest.fixture
-def gtfs_zip(tmp_path: Path) -> Path:
-    path = tmp_path / "schedule.zip"
+def write_gtfs_zip(path: Path, replace: dict[str, tuple[str, str]] | None = None) -> Path:
+    """Zip the fixture files. `replace` maps a file name to (old text, new text) to alter one file."""
     with zipfile.ZipFile(path, "w") as archive:
         for source in sorted(GTFS_DIR.glob("*.txt")):
-            archive.write(source, source.name)
+            text = source.read_text()
+            if replace and source.name in replace:
+                old, new = replace[source.name]
+                assert old in text
+                text = text.replace(old, new)
+            archive.writestr(source.name, text)
     return path
+
+
+@pytest.fixture
+def gtfs_zip(tmp_path: Path) -> Path:
+    return write_gtfs_zip(tmp_path / "schedule.zip")
 
 
 @pytest.fixture
