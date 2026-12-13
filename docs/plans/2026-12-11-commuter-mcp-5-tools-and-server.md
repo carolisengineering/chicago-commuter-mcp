@@ -122,6 +122,8 @@ Services(stations: StationLookup, departures: DeparturesService,
 def register_tools(registry: ToolRegistry, services: Services) -> None
 ```
 
+- The composition root (Task 16) builds the lookup as `StationLookup(schedule, settings.station_aliases)`.
+
 - Each handler is one call to one service. Parameters, with pydantic `Field` constraints so the SDK validates input:
 
 | Tool | Parameters | Example input |
