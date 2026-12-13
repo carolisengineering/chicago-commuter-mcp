@@ -1,0 +1,212 @@
+"""In-memory stand-ins for the ports, plus the sample schedule every service test uses.
+
+The sample data is invented. It mirrors tests/fixtures/gtfs (see the plan overview),
+so the SQLite repository can be checked against this fake.
+"""
+
+import asyncio
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from commuter_mcp.domain.errors import Unavailable
+from commuter_mcp.domain.model import (
+    Alert,
+    Departure,
+    Direction,
+    FeedSnapshot,
+    Line,
+    SourceStamp,
+    Station,
+    TimeReading,
+    TripUpdate,
+    VehiclePosition,
+)
+from commuter_mcp.domain.service_calendar import CalendarException, ServiceCalendar, WeeklyService
+from commuter_mcp.domain.service_day import ServiceDay
+
+TZ = ZoneInfo("America/Chicago")
+NOW = datetime(2027, 3, 10, 17, 15, tzinfo=TZ)  # a Wednesday
+PUBLISHED = datetime(2027, 3, 9, 2, 20, 3, tzinfo=TZ)
+
+
+class FixedClock:
+    def __init__(self, now: datetime = NOW) -> None:
+        self._now = now
+
+    def now(self) -> datetime:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
+class FakeFeed:
+    def __init__(
+        self,
+        trip_updates: Sequence[TripUpdate] = (),
+        positions: Sequence[VehiclePosition] = (),
+        alerts: Sequence[Alert] = (),
+        at: datetime = NOW,
+    ) -> None:
+        self._items = {
+            "trip_updates": tuple(trip_updates),
+            "vehicle_positions": tuple(positions),
+            "alerts": tuple(alerts),
+        }
+        self._at = at
+        self.calls: Counter[str] = Counter()
+        self.fail = False
+        self.gate: asyncio.Event | None = None
+
+    async def _fetch(self, name: str) -> FeedSnapshot:
+        self.calls[name] += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.fail:
+            raise Unavailable(f"The {name} feed is unavailable.")
+        return FeedSnapshot(self._items[name], SourceStamp(name, self._at))
+
+    async def trip_updates(self) -> FeedSnapshot[TripUpdate]:
+        return await self._fetch("trip_updates")
+
+    async def vehicle_positions(self) -> FeedSnapshot[VehiclePosition]:
+        return await self._fetch("vehicle_positions")
+
+    async def alerts(self) -> FeedSnapshot[Alert]:
+        return await self._fetch("alerts")
+
+
+@dataclass(frozen=True)
+class FakeTrip:
+    service_id: str
+    line_id: str
+    train_number: str
+    direction: Direction
+    headsign: str
+    stops: tuple[tuple[str, str], ...]  # (station_id, schedule time), in stop order
+
+
+class FakeSchedule:
+    def __init__(
+        self,
+        stations: Sequence[Station],
+        lines: Sequence[Line],
+        calendar: ServiceCalendar,
+        trips: Sequence[FakeTrip],
+        published: datetime = PUBLISHED,
+    ) -> None:
+        self._stations = tuple(stations)
+        self._lines = tuple(lines)
+        self._calendar = calendar
+        self._trips = tuple(trips)
+        self._published = published
+
+    def stations(self) -> Sequence[Station]:
+        return self._stations
+
+    def lines(self) -> Sequence[Line]:
+        return self._lines
+
+    def calendar(self) -> ServiceCalendar:
+        return self._calendar
+
+    def _running(self, day: ServiceDay) -> list[FakeTrip]:
+        services = self._calendar.services_on(day.date)
+        return [trip for trip in self._trips if trip.service_id in services]
+
+    def departures(
+        self, station_id: str, day: ServiceDay, to_station_id: str | None = None
+    ) -> Sequence[Departure]:
+        found = []
+        for trip in self._running(day):
+            stop_ids = [stop_id for stop_id, _ in trip.stops]
+            for index, (stop_id, gtfs_time) in enumerate(trip.stops):
+                if stop_id != station_id:
+                    continue
+                if to_station_id is not None and to_station_id not in stop_ids[index + 1 :]:
+                    continue
+                found.append(
+                    Departure(
+                        line_id=trip.line_id,
+                        train_number=trip.train_number,
+                        direction=trip.direction,
+                        headsign=trip.headsign,
+                        station_id=station_id,
+                        service_date=day.date,
+                        scheduled=TimeReading(day.at(gtfs_time), "scheduled"),
+                        terminates=index == len(trip.stops) - 1,
+                    )
+                )
+        return sorted(found, key=lambda d: (d.scheduled.time, d.line_id, d.train_number))
+
+    def lines_for_train(self, train_number: str, day: ServiceDay) -> Sequence[str]:
+        return sorted({trip.line_id for trip in self._running(day) if trip.train_number == train_number})
+
+    def stamp(self) -> SourceStamp:
+        return SourceStamp("schedule", self._published)
+
+
+def sample_schedule() -> FakeSchedule:
+    start, end = date(2027, 1, 4), date(2027, 12, 31)
+    calendar = ServiceCalendar(
+        weekly=(
+            WeeklyService("WK", frozenset({0, 1, 2, 3, 4}), start, end),
+            WeeklyService("WE", frozenset({5, 6}), start, end),
+        ),
+        exceptions=(
+            CalendarException("WK", date(2027, 7, 5), added=False),
+            CalendarException("WE", date(2027, 7, 5), added=True),
+        ),
+    )
+    stations = (
+        Station("CENTRAL", "Central Terminal", ("BLUE", "RED")),
+        Station("NORTHGATE", "North Gate", ("RED",)),
+        Station("NORTHFIELD", "Northfield", ("RED",)),
+        Station("LAKESIDE", "Lakeside", ("BLUE",)),
+        Station("HARBOR", "Harbor Point", ("BLUE",)),
+    )
+    lines = (Line("RED", "Red Line"), Line("BLUE", "Blue Line"))
+
+    def red_out(service: str, number: str, *times: str) -> FakeTrip:
+        return FakeTrip(service, "RED", number, "outbound", "Northfield",
+                        tuple(zip(("CENTRAL", "NORTHGATE", "NORTHFIELD"), times)))
+
+    trips = (
+        FakeTrip("WK", "RED", "100", "inbound", "Central Terminal",
+                 (("NORTHFIELD", "17:00:00"), ("NORTHGATE", "17:10:00"), ("CENTRAL", "17:30:00"))),
+        red_out("WK", "101", "17:40:00", "18:00:00", "18:10:00"),
+        red_out("WK", "103", "18:40:00", "19:00:00", "19:10:00"),
+        red_out("WK", "199", "24:40:00", "25:00:00", "25:10:00"),
+        FakeTrip("WK", "BLUE", "100", "outbound", "Harbor Point",
+                 (("CENTRAL", "17:45:00"), ("LAKESIDE", "18:05:00"), ("HARBOR", "18:20:00"))),
+        FakeTrip("WK", "BLUE", "102", "inbound", "Central Terminal",
+                 (("HARBOR", "17:05:00"), ("LAKESIDE", "17:20:00"), ("CENTRAL", "17:50:00"))),
+        red_out("WE", "901", "10:00:00", "10:20:00", "10:30:00"),
+    )
+    return FakeSchedule(stations, lines, calendar, trips)
+
+
+def dep(
+    line: str,
+    number: str,
+    station: str,
+    hhmm: str,
+    *,
+    direction: Direction = "outbound",
+    day: date = NOW.date(),
+    terminates: bool = False,
+) -> Departure:
+    """A scheduled departure for ad hoc tests. `hhmm` is a schedule time without seconds."""
+    return Departure(
+        line_id=line,
+        train_number=number,
+        direction=direction,
+        headsign="",
+        station_id=station,
+        service_date=day,
+        scheduled=TimeReading(ServiceDay(day, TZ).at(f"{hhmm}:00"), "scheduled"),
+        terminates=terminates,
+    )

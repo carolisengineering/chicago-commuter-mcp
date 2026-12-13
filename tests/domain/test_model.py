@@ -1,13 +1,11 @@
 import dataclasses
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from commuter_mcp.domain.errors import Ambiguous, DomainError, NotFound, Unavailable
 from commuter_mcp.domain.model import Departure, Line, SourceStamp, TimeReading
-
-NOW = datetime(2027, 3, 10, 17, 15, tzinfo=ZoneInfo("America/Chicago"))
+from tests.fakes import NOW
 
 
 def test_error_kinds_and_candidates():
