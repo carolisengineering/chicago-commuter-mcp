@@ -10,12 +10,19 @@ from commuter_mcp.ports import Clock, RealtimeFeed
 _UNAVAILABLE = "Live train data is not available right now."
 
 
+@dataclass(frozen=True, slots=True)
+class _Fetched:
+    """A good snapshot and the time it was fetched."""
+
+    snapshot: FeedSnapshot
+    at: datetime
+
+
 @dataclass
 class _Entry:
-    """What is kept for one feed: the last good snapshot, when it was fetched, and the last attempt."""
+    """What is kept for one feed: the last good fetch and the last attempt."""
 
-    snapshot: FeedSnapshot | None = None
-    fetched_at: datetime | None = None
+    fetched: _Fetched | None = None
     attempted_at: datetime | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -32,7 +39,11 @@ class CachingRealtimeFeed:
         self._clock = clock
         self._ttl = ttl
         self._max_stale = max_stale
-        self._entries: dict[str, _Entry] = {}
+        self._entries = {
+            "trip_updates": _Entry(),
+            "vehicle_positions": _Entry(),
+            "alerts": _Entry(),
+        }
 
     async def trip_updates(self) -> FeedSnapshot[TripUpdate]:
         return await self._get("trip_updates", self._inner.trip_updates)
@@ -44,12 +55,12 @@ class CachingRealtimeFeed:
         return await self._get("alerts", self._inner.alerts)
 
     async def _get[T](self, name: str, fetch: Callable[[], Awaitable[FeedSnapshot[T]]]) -> FeedSnapshot[T]:
-        entry = self._entries.setdefault(name, _Entry())
-        if self._is_fresh(entry):
-            return self._usable(entry.snapshot)
+        entry = self._entries[name]
+        if (fresh := self._fresh(entry)) is not None:
+            return self._usable(fresh)
         async with entry.lock:
-            if self._is_fresh(entry):
-                return self._usable(entry.snapshot)
+            if (fresh := self._fresh(entry)) is not None:
+                return self._usable(fresh)
             now = self._clock.now()
             if entry.attempted_at is None or now - entry.attempted_at >= self._ttl:
                 # Stamped before the call on purpose: any attempt, including one that is canceled
@@ -57,14 +68,14 @@ class CachingRealtimeFeed:
                 # the polling limit.
                 entry.attempted_at = now
                 try:
-                    entry.snapshot = await fetch()
+                    snapshot = await fetch()
                 except Unavailable:
                     pass
                 else:
-                    entry.fetched_at = now
-                    return self._usable(entry.snapshot)
-            if entry.snapshot is not None and now - entry.fetched_at < self._max_stale:
-                return self._usable(entry.snapshot)
+                    entry.fetched = _Fetched(snapshot, now)
+                    return self._usable(snapshot)
+            if entry.fetched is not None and now - entry.fetched.at < self._max_stale:
+                return self._usable(entry.fetched.snapshot)
             raise Unavailable(_UNAVAILABLE)
 
     def _usable[T](self, snapshot: FeedSnapshot[T]) -> FeedSnapshot[T]:
@@ -73,5 +84,8 @@ class CachingRealtimeFeed:
             raise Unavailable(_UNAVAILABLE)
         return snapshot
 
-    def _is_fresh(self, entry: _Entry) -> bool:
-        return entry.fetched_at is not None and self._clock.now() - entry.fetched_at < self._ttl
+    def _fresh(self, entry: _Entry) -> FeedSnapshot | None:
+        fetched = entry.fetched
+        if fetched is not None and self._clock.now() - fetched.at < self._ttl:
+            return fetched.snapshot
+        return None

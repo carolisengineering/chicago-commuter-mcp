@@ -92,6 +92,15 @@ def test_entities_of_the_wrong_kind_are_skipped():
     assert len(snap.items) == 1
 
 
+def test_trip_update_without_a_train_number_is_skipped():
+    m = message()
+    m.entity.add(id="1").trip_update.trip.route_id = "RED"
+    t = m.entity.add(id="2").trip_update
+    t.trip.trip_id, t.trip.route_id = "RED_RD101_V1_A", "RED"
+    snap = decode_trip_updates(m.SerializeToString(), TZ)
+    assert [u.train_number for u in snap.items] == ["101"]
+
+
 def vehicle_entity(m, timestamp=0, with_bearing=False):
     v = m.entity.add(id="1").vehicle
     v.trip.trip_id, v.trip.route_id, v.trip.start_date = "RED_RD101_V1_A", "RED", "20270310"
@@ -112,6 +121,14 @@ def test_position_fields():
     assert (p.latitude, p.longitude, p.bearing) == (41.5, -87.5, None)
     assert p.reported_at == datetime.fromtimestamp(1_803_999_900, TZ)
     assert snap.stamp == SourceStamp("vehicle_positions", datetime.fromtimestamp(1_804_000_000, TZ))
+
+
+def test_position_without_a_train_number_is_skipped():
+    m = message()
+    m.entity.add(id="0").vehicle.trip.route_id = "RED"
+    vehicle_entity(m)
+    snap = decode_vehicle_positions(m.SerializeToString(), TZ)
+    assert [p.train_number for p in snap.items] == ["101"]
 
 
 def test_position_bearing_is_read_when_present():

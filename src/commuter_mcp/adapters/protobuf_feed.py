@@ -27,8 +27,12 @@ _NO_DATA = pb.TripUpdate.StopTimeUpdate.NO_DATA
 _SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
 _CANCELED = pb.TripDescriptor.CANCELED
 
-# What a malformed message can raise while it is being read: bad bytes, a bad
-# start_date string, or a timestamp datetime cannot represent.
+# What a malformed message can raise while it is being read:
+# - DecodeError: ParseFromString on bytes that are not a protobuf message.
+# - ValueError: strptime on a bad start_date, the missing header timestamp check in
+#   _decode, or datetime.fromtimestamp on a timestamp whose year is out of range.
+# - OverflowError, OSError: datetime.fromtimestamp on a timestamp too large for the
+#   platform's time functions. Which one depends on the platform and the value.
 _PARSE_ERRORS = (DecodeError, ValueError, OverflowError, OSError)
 
 
@@ -55,8 +59,9 @@ def _decode[T](
     return FeedSnapshot(items, SourceStamp(source, fetched_at))
 
 
-def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str:
-    return vehicle.label or train_number_from_trip_id(trip.trip_id)
+def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str | None:
+    """The train number, or None when the entity has neither a vehicle label nor a trip ID."""
+    return vehicle.label or train_number_from_trip_id(trip.trip_id) or None
 
 
 def _service_date(trip: pb.TripDescriptor, fetched_at: datetime) -> date:
@@ -86,9 +91,12 @@ def _trip_updates(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: Z
         if not entity.HasField("trip_update"):
             continue
         tu = entity.trip_update
+        train_number = _train_number(tu.trip, tu.vehicle)
+        if train_number is None:
+            continue
         yield TripUpdate(
             line_id=tu.trip.route_id,
-            train_number=_train_number(tu.trip, tu.vehicle),
+            train_number=train_number,
             service_date=_service_date(tu.trip, fetched_at),
             canceled=tu.trip.schedule_relationship == _CANCELED,
             stops=tuple(_stop_update(stu, tz) for stu in tu.stop_time_update),
@@ -100,9 +108,12 @@ def _vehicle_positions(entities: Iterable[pb.FeedEntity], fetched_at: datetime, 
         if not entity.HasField("vehicle"):
             continue
         v = entity.vehicle
+        train_number = _train_number(v.trip, v.vehicle)
+        if train_number is None:
+            continue
         yield VehiclePosition(
             line_id=v.trip.route_id,
-            train_number=_train_number(v.trip, v.vehicle),
+            train_number=train_number,
             service_date=_service_date(v.trip, fetched_at),
             latitude=v.position.latitude,
             longitude=v.position.longitude,
