@@ -7,6 +7,8 @@ from commuter_mcp.domain.errors import Unavailable
 from commuter_mcp.domain.model import Alert, FeedSnapshot, TripUpdate, VehiclePosition
 from commuter_mcp.ports import Clock, RealtimeFeed
 
+_UNAVAILABLE = "Live train data is not available right now."
+
 
 @dataclass
 class _Entry:
@@ -44,10 +46,10 @@ class CachingRealtimeFeed:
     async def _get[T](self, name: str, fetch: Callable[[], Awaitable[FeedSnapshot[T]]]) -> FeedSnapshot[T]:
         entry = self._entries.setdefault(name, _Entry())
         if self._is_fresh(entry):
-            return entry.snapshot
+            return self._usable(entry.snapshot)
         async with entry.lock:
             if self._is_fresh(entry):
-                return entry.snapshot
+                return self._usable(entry.snapshot)
             now = self._clock.now()
             if entry.attempted_at is None or now - entry.attempted_at >= self._ttl:
                 # Stamped before the call on purpose: any attempt, including one that is canceled
@@ -60,10 +62,16 @@ class CachingRealtimeFeed:
                     pass
                 else:
                     entry.fetched_at = now
-                    return entry.snapshot
+                    return self._usable(entry.snapshot)
             if entry.snapshot is not None and now - entry.fetched_at < self._max_stale:
-                return entry.snapshot
-            raise Unavailable("Live train data is not available right now.")
+                return self._usable(entry.snapshot)
+            raise Unavailable(_UNAVAILABLE)
+
+    def _usable[T](self, snapshot: FeedSnapshot[T]) -> FeedSnapshot[T]:
+        """Return the snapshot only if its own stamp is less than `max_stale` old."""
+        if self._clock.now() - snapshot.stamp.last_updated >= self._max_stale:
+            raise Unavailable(_UNAVAILABLE)
+        return snapshot
 
     def _is_fresh(self, entry: _Entry) -> bool:
         return entry.fetched_at is not None and self._clock.now() - entry.fetched_at < self._ttl

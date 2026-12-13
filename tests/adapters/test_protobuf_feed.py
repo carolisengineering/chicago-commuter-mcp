@@ -175,16 +175,17 @@ def test_out_of_range_timestamp_is_unavailable():
         decode_alerts(message(ts=2**62).SerializeToString(), TZ)
 
 
-async def test_sends_bearer_token_to_the_right_url():
+@pytest.mark.parametrize("method", ["trip_updates", "vehicle_positions", "alerts"])
+async def test_sends_bearer_token_to_the_right_url(method):
     seen = []
 
     def handler(request):
         seen.append(request)
         return httpx.Response(200, content=message().SerializeToString())
 
-    await feed_with(handler).alerts()
+    await getattr(feed_with(handler), method)()
     assert seen[0].headers["authorization"] == "Bearer secret-token"
-    assert str(seen[0].url) == "https://feed.example/alerts"
+    assert str(seen[0].url) == f"https://feed.example/{method}"
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 503])

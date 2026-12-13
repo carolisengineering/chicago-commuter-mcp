@@ -1,6 +1,6 @@
 """Upstream client for the three GTFS-realtime feeds: protobuf bytes in, domain objects out."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -81,7 +81,7 @@ def _stop_update(stu: pb.TripUpdate.StopTimeUpdate, tz: ZoneInfo) -> StopUpdate:
     )
 
 
-def _trip_updates(entities, fetched_at: datetime, tz: ZoneInfo):
+def _trip_updates(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[TripUpdate]:
     for entity in entities:
         if not entity.HasField("trip_update"):
             continue
@@ -95,7 +95,7 @@ def _trip_updates(entities, fetched_at: datetime, tz: ZoneInfo):
         )
 
 
-def _vehicle_positions(entities, fetched_at: datetime, tz: ZoneInfo):
+def _vehicle_positions(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[VehiclePosition]:
     for entity in entities:
         if not entity.HasField("vehicle"):
             continue
@@ -119,7 +119,7 @@ def _unique(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
 
 
-def _alerts(entities, fetched_at: datetime, tz: ZoneInfo):
+def _alerts(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[Alert]:
     for entity in entities:
         if not entity.HasField("alert"):
             continue
