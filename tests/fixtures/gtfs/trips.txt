@@ -1,0 +1,8 @@
+route_id, service_id, trip_id, trip_headsign, direction_id
+RED, WK, RED_RD100_V1_A, Central Terminal, 1
+RED, WK, RED_RD101_V1_A, Northfield, 0
+RED, WK, RED_RD103_V2_A, Northfield, 0
+RED, WK, RED_RD199_V1_A, Northfield, 0
+BLUE, WK, BLUE_BL100_V1_A, Harbor Point, 0
+BLUE, WK, BLUE_BL102_V1_A, Central Terminal, 1
+RED, WE, RED_RD901_V1_A, Northfield, 0
