@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-_GTFS_TIME = re.compile(r"(\d{1,3}):([0-5]\d):([0-5]\d)")
+# Hours may pass 23 for trips that run after midnight; two digits cover any real service day.
+GTFS_TIME = re.compile(r"(\d{1,2}):([0-5]\d):([0-5]\d)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +20,7 @@ class ServiceDay:
         Schedule times count from noon minus 12 hours on the service date, so hours
         can pass 23 and the days with a clock change still come out right.
         """
-        match = _GTFS_TIME.fullmatch(gtfs_time.strip())
+        match = GTFS_TIME.fullmatch(gtfs_time.strip()) if isinstance(gtfs_time, str) else None
         if match is None:
             raise ValueError(f"not a schedule time: {gtfs_time!r}")
         hours, minutes, seconds = (int(part) for part in match.groups())

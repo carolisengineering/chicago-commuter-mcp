@@ -58,7 +58,7 @@ Dependencies point inward: tools depend on services, services depend on the doma
 | --- | --- | --- |
 | `tools/` | One thin MCP handler per tool | Validate input, call one service, return its result. No fetching, parsing or time math |
 | `services/` | Four classes: departures, line status, train location, station lookup | Take their ports through the constructor. No HTTP, no file access, no MCP types |
-| `domain/` | Value objects: `Station`, `Line`, `TrainNumber`, `ServiceDay`, `ServiceCalendar`, `TimeReading`, `Departure`, `TripUpdate`, `VehiclePosition`, `Alert`, `SourceStamp`, `FeedSnapshot`. Also the domain errors | Immutable. No input or output of any kind |
+| `domain/` | Value objects: `Station`, `Line`, `ServiceDay`, `ServiceCalendar`, `TimeReading`, `Departure`, `TripUpdate`, `VehiclePosition`, `Alert`, `SourceStamp`, `FeedSnapshot`. Also the domain errors | Immutable. No input or output of any kind |
 | `ports/` | Interfaces: `ScheduleRepository`, `RealtimeFeed`, `Clock` | Expressed in domain types only |
 | `adapters/` | Feed client, caching feed, schedule loader, system clock | The only code that knows about HTTP, protobuf, file formats or upstream ID formats |
 
@@ -110,7 +110,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | `ServiceDay` | The schedule day a trip belongs to, which is not always the calendar day. Converts schedule times to real datetimes (see Time) |
 | `ServiceCalendar` | Answers "which services run on this service day", from the calendar and its exceptions. Loaded by the `ScheduleRepository` |
 | `Departure` | One train at one station: train number, line, direction, scheduled time, optional live time, and a status of `running`, `canceled` or `skipped` |
-| `TrainNumber` | The number riders know. Not unique on its own: a train is identified by `Line` plus `TrainNumber`. Read from the upstream feeds in one adapter function |
+| Train number | The number riders know, kept as plain text (not a class of its own, since it has no behavior). Not unique on its own: a train is identified by its line plus its train number. Read from the upstream feeds in one adapter function |
 | `ToolResult(data, sources, notices)` | What every service returns. The envelope is built from it |
 
 **Tool registration**
@@ -160,7 +160,7 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 | Alerts are per line, with cause and effect both "unknown" | `line_status` reports the alert's header and description text. It cannot classify alerts by effect |
 | Feed header timestamps were 29 to 44 seconds old | Matches the 30-second upstream update |
 | No trip was marked canceled in the sample | How cancellations appear is still unseen (see Open decisions) |
-- **Agency-specific parsing lives in the adapter.** Trip ID formats and station code conventions are upstream details. They are handled in one adapter module, and the rest of the code sees only `TrainNumber` and `Station`.
+- **Agency-specific parsing lives in the adapter.** Trip ID formats and station code conventions are upstream details. They are handled in one adapter module, and the rest of the code sees only train numbers and `Station`.
 
 ## 6. Caching and schedule pipeline
 
@@ -296,7 +296,7 @@ All settings are environment variables, read once at startup into a single typed
 | Schedule download URLs | Environment variables, read only by the schedule builder |
 | Pipeline access to Google Cloud | Workload Identity Federation from GitHub Actions; no stored key |
 
-- **Fail fast:** the server refuses to start if the disclaimer is empty, a feed URL is missing or the time-to-live is below 30 seconds.
+- **Fail fast:** the server refuses to start if the disclaimer or API token is blank, a feed URL is missing or is not an http or https URL, no allowed host is named, or the time-to-live is below 30 seconds.
 - **Two settings objects:** the server's and the schedule builder's. The builder reads only the two schedule URLs and the time zone, so the pipeline needs no feed credentials. Both share the time zone setting.
 - Never commit credentials to the repo.
 - The upstream agency's name appears only in config values (feed URLs and disclaimer text), not in code, tool names or tool descriptions.

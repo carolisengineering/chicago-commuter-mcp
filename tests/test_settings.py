@@ -14,6 +14,13 @@ BASE = dict(
 )
 
 
+@pytest.fixture(autouse=True)
+def no_settings_in_the_environment(monkeypatch):
+    """Exported shell variables must not leak into these tests."""
+    for field in (*Settings.model_fields, *BuildSettings.model_fields):
+        monkeypatch.delenv(field.upper(), raising=False)
+
+
 def make(**over):
     return Settings(_env_file=None, **(BASE | over))
 
@@ -71,3 +78,46 @@ def test_build_settings_need_only_the_schedule_urls(monkeypatch):
     with pytest.raises(ValidationError):
         BuildSettings(_env_file=None, schedule_zip_url="https://x/z", schedule_published_url="https://x/p",
                       agency_timezone="Mars/Base")
+
+
+def test_exported_variables_do_not_reach_the_defaults(monkeypatch):
+    # The autouse fixture runs first; a variable set after it is the only way in.
+    monkeypatch.setenv("REALTIME_TTL_SECONDS", "45")
+    assert make().realtime_ttl_seconds == 45
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"feed_api_key": "   "},
+        {"feed_alerts_url": "   "},
+        {"feed_trip_updates_url": "not a url"},
+        {"feed_vehicle_positions_url": "ftp://x/p"},
+        {"feed_alerts_url": "https://"},
+    ],
+)
+def test_rejects_blank_key_and_non_urls(over):
+    with pytest.raises(ValidationError):
+        make(**over)
+
+
+def test_key_and_urls_are_trimmed():
+    s = make(feed_api_key=" k \n", feed_alerts_url=" https://x/a ")
+    assert (s.feed_api_key, s.feed_alerts_url) == ("k", "https://x/a")
+
+
+@pytest.mark.parametrize("text", ["", "  ", " , ,"])
+def test_allowed_hosts_must_name_a_host(monkeypatch, text):
+    monkeypatch.setenv("ALLOWED_HOSTS", text)
+    with pytest.raises(ValidationError):
+        make()
+
+
+def test_allowed_hosts_accepts_a_json_list(monkeypatch):
+    monkeypatch.setenv("ALLOWED_HOSTS", '["a.example", "b.example"]')
+    assert make().allowed_hosts == ["a.example", "b.example"]
+
+
+def test_build_settings_reject_non_urls():
+    with pytest.raises(ValidationError):
+        BuildSettings(_env_file=None, schedule_zip_url="schedule.zip", schedule_published_url="https://x/p")

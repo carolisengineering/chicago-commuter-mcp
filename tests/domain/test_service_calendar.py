@@ -41,3 +41,23 @@ def test_added_exception_applies_outside_the_weekly_range():
 
 def test_empty_calendar_covers_nothing():
     assert not ServiceCalendar((), ()).covers(date(2027, 3, 10))
+
+
+def test_added_exception_widens_what_the_calendar_covers():
+    before, after = date(2026, 12, 31), date(2028, 1, 1)
+    cal = ServiceCalendar(
+        CAL.weekly,
+        (CalendarException("WE", before, added=True), CalendarException("WE", after, added=True)),
+    )
+    assert cal.covers(before) and cal.covers(after)
+    assert not cal.covers(date(2026, 12, 30)) and not cal.covers(date(2028, 1, 2))
+
+
+def test_removed_exception_does_not_widen_what_the_calendar_covers():
+    cal = ServiceCalendar(CAL.weekly, (CalendarException("WK", date(2028, 1, 3), added=False),))
+    assert not cal.covers(date(2028, 1, 3))
+
+
+def test_calendar_of_only_added_dates_covers_their_span():
+    cal = ServiceCalendar((), (CalendarException("SPECIAL", date(2027, 5, 1), added=True),))
+    assert cal.covers(date(2027, 5, 1)) and not cal.covers(date(2027, 5, 2))
