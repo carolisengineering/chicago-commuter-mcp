@@ -7,7 +7,7 @@ from commuter_mcp.adapters.system_clock import SystemClock
 from commuter_mcp.domain.errors import Unavailable
 from commuter_mcp.domain.model import SourceStamp, TimeReading
 from commuter_mcp.domain.service_day import ServiceDay
-from tests.fakes import NOW, TZ, FakeFeed, FakeSchedule, FakeTrip, FixedClock, dep, sample_schedule
+from tests.doubles import NOW, TZ, InMemoryFeed, InMemorySchedule, TripTemplate, FixedClock, dep, sample_schedule
 
 
 def test_sample_schedule_departures_at_central():
@@ -74,8 +74,8 @@ def test_fixed_clock_advances():
     assert clock.now() == NOW + timedelta(seconds=30)
 
 
-async def test_fake_feed_counts_and_fails():
-    feed = FakeFeed()
+async def test_in_memory_feed_counts_and_fails():
+    feed = InMemoryFeed()
     snapshot = await feed.alerts()
     assert feed.calls["alerts"] == 1
     assert snapshot.items == () and snapshot.stamp == SourceStamp("alerts", NOW)
@@ -87,8 +87,8 @@ async def test_fake_feed_counts_and_fails():
     assert feed.calls["alerts"] == 2
 
 
-async def test_fake_feed_waits_on_its_gate():
-    feed = FakeFeed()
+async def test_in_memory_feed_waits_on_its_gate():
+    feed = InMemoryFeed()
     feed.gate = asyncio.Event()
     task = asyncio.create_task(feed.alerts())
     await asyncio.sleep(0)
@@ -106,9 +106,9 @@ def test_system_clock_reports_time_in_its_zone():
 def test_departures_at_the_same_time_are_ordered_by_line_then_train_number():
     base = sample_schedule()
     same_time = [
-        FakeTrip("WK", line, number, "outbound", "Somewhere", (("CENTRAL", "09:00:00"), ("LAKESIDE", "09:30:00")))
+        TripTemplate("WK", line, number, "outbound", "Somewhere", (("CENTRAL", "09:00:00"), ("LAKESIDE", "09:30:00")))
         for line, number in (("RED", "7"), ("BLUE", "9"), ("BLUE", "8"))
     ]
-    schedule = FakeSchedule(base.stations(), base.lines(), base.calendar(), same_time)
+    schedule = InMemorySchedule(base.stations(), base.lines(), base.calendar(), same_time)
     got = schedule.departures("CENTRAL", ServiceDay(NOW.date(), TZ))
     assert [(d.line_id, d.train_number) for d in got] == [("BLUE", "8"), ("BLUE", "9"), ("RED", "7")]

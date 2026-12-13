@@ -5,7 +5,7 @@ import pytest
 
 from commuter_mcp.domain.errors import Ambiguous, DomainError, NotFound, Unavailable
 from commuter_mcp.domain.model import Departure, Line, SourceStamp, TimeReading
-from tests.fakes import NOW
+from tests.doubles import NOW
 
 
 def test_error_kinds_and_candidates():

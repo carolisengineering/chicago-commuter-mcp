@@ -29,7 +29,7 @@
 - Test: `tests/adapters/test_caching_feed.py`
 
 **Interfaces:**
-- Consumes: `RealtimeFeed`, `Clock`, `FakeFeed`, `FixedClock`.
+- Consumes: `RealtimeFeed`, `Clock`, `InMemoryFeed`, `FixedClock`.
 - Produces: `CachingRealtimeFeed(inner: RealtimeFeed, clock: Clock, ttl: timedelta, max_stale: timedelta)`, implementing `RealtimeFeed`.
 - Per feed, it keeps: the last good snapshot and when it was fetched, the time of the last attempt, and an `asyncio.Lock`. Rules:
   - Fresh (fetched less than `ttl` ago): return the snapshot.
@@ -43,42 +43,42 @@
 def make(feed, clock): return CachingRealtimeFeed(feed, clock, timedelta(seconds=30), timedelta(minutes=5))
 
 async def test_second_call_within_ttl_uses_cache():
-    feed, clock = FakeFeed(), FixedClock(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); cache = make(feed, clock)
     await cache.trip_updates(); clock.advance(29); await cache.trip_updates()
     assert feed.calls["trip_updates"] == 1
 
 async def test_refetches_after_ttl():
-    feed, clock = FakeFeed(), FixedClock(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); cache = make(feed, clock)
     await cache.trip_updates(); clock.advance(30); await cache.trip_updates()
     assert feed.calls["trip_updates"] == 2
 
 async def test_concurrent_requests_share_one_fetch():
-    feed, clock = FakeFeed(), FixedClock(); feed.gate = asyncio.Event(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); feed.gate = asyncio.Event(); cache = make(feed, clock)
     tasks = [asyncio.create_task(cache.alerts()) for _ in range(10)]
     await asyncio.sleep(0); feed.gate.set(); await asyncio.gather(*tasks)
     assert feed.calls["alerts"] == 1
 
 async def test_feeds_are_cached_separately():
-    feed, clock = FakeFeed(), FixedClock(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); cache = make(feed, clock)
     await cache.alerts(); await cache.vehicle_positions()
     assert feed.calls == {"alerts": 1, "vehicle_positions": 1}
 
 async def test_failure_serves_last_good_with_its_own_stamp():
-    feed, clock = FakeFeed(), FixedClock(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); cache = make(feed, clock)
     first = await cache.trip_updates(); feed.fail = True; clock.advance(60)
     assert await cache.trip_updates() is first
 
 async def test_failure_past_max_stale_raises():
-    feed, clock = FakeFeed(), FixedClock(); cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); cache = make(feed, clock)
     await cache.trip_updates(); feed.fail = True; clock.advance(300)
     with pytest.raises(Unavailable): await cache.trip_updates()
 
 async def test_failure_with_empty_cache_raises():
-    feed = FakeFeed(); feed.fail = True
+    feed = InMemoryFeed(); feed.fail = True
     with pytest.raises(Unavailable): await make(feed, FixedClock()).alerts()
 
 async def test_no_retry_within_ttl_after_failure():
-    feed, clock = FakeFeed(), FixedClock(); feed.fail = True; cache = make(feed, clock)
+    feed, clock = InMemoryFeed(), FixedClock(); feed.fail = True; cache = make(feed, clock)
     for _ in range(3):
         with pytest.raises(Unavailable): await cache.alerts()
         clock.advance(5)

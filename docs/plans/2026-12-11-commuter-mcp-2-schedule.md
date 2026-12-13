@@ -4,7 +4,7 @@
 
 **Goal:** Turn the GTFS zip into a SQLite schedule file, read it back through the `ScheduleRepository` port, and look up stations by name.
 
-**Architecture:** A builder writes the SQLite file using a schema module that the repository also imports, so the layout is defined once. A contract test proves the builder's output behaves like the in-memory fake.
+**Architecture:** A builder writes the SQLite file using a schema module that the repository also imports, so the layout is defined once. A contract test proves the builder's output behaves like the in-memory test double.
 
 **Spec:** `docs/design.md`
 
@@ -142,12 +142,12 @@ SqliteScheduleRepository(path: Path, tz: ZoneInfo)   # implements ScheduleReposi
 @pytest.fixture
 def repo(schedule_db): return SqliteScheduleRepository(schedule_db, TZ)
 
-def test_matches_fake_for_every_station_and_day(repo):
-    fake = sample_schedule()
+def test_matches_in_memory_schedule_for_every_station_and_day(repo):
+    expected = sample_schedule()
     for station in ("CENTRAL", "NORTHGATE", "NORTHFIELD", "LAKESIDE", "HARBOR"):
         for day in (date(2027, 3, 10), date(2027, 3, 13), date(2027, 7, 5)):
             sd = ServiceDay(day, TZ)
-            assert list(repo.departures(station, sd)) == list(fake.departures(station, sd))
+            assert list(repo.departures(station, sd)) == list(expected.departures(station, sd))
 
 def test_same_time_departures_are_ordered_by_line_then_train_number(schedule_db):
     # The port fixes the order as (scheduled time, line ID, train number). The shared fixture has no ties, so add some.
@@ -185,7 +185,7 @@ def test_refuses_missing_file_and_unknown_version(schedule_db, tmp_path):
 
 - [ ] **Step 2: Run** `uv run pytest tests/adapters/test_sqlite_schedule.py -v`. Expected: FAIL on import.
 - [ ] **Step 3: Implement** the repository.
-- [ ] **Step 4: Run** again. Expected: PASS. If the first test fails, fix whichever of the fake or the repository disagrees with "Shared test fixture".
+- [ ] **Step 4: Run** again. Expected: PASS. If the first test fails, fix whichever of the in-memory schedule or the repository disagrees with "Shared test fixture".
 - [ ] **Step 5: Commit:** `feat: add SQLite schedule repository`.
 
 
