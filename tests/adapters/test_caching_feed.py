@@ -88,3 +88,22 @@ async def test_no_retry_within_ttl_after_failure():
     feed.fail = False
     await cache.alerts()
     assert feed.calls["alerts"] == 2
+
+
+async def test_canceled_fetch_counts_toward_the_polling_limit():
+    feed, clock = InMemoryFeed(), FixedClock()
+    feed.gate = asyncio.Event()
+    cache = make(feed, clock)
+    task = asyncio.create_task(cache.alerts())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    feed.gate.set()
+    clock.advance(5)
+    with pytest.raises(Unavailable):
+        await cache.alerts()
+    assert feed.calls["alerts"] == 1
+    clock.advance(30)
+    await cache.alerts()
+    assert feed.calls["alerts"] == 2

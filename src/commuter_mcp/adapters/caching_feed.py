@@ -50,6 +50,9 @@ class CachingRealtimeFeed:
                 return entry.snapshot
             now = self._clock.now()
             if entry.attempted_at is None or now - entry.attempted_at >= self._ttl:
+                # Stamped before the call on purpose: any attempt, including one that is canceled
+                # or raises something unexpected, may have reached upstream, so it counts toward
+                # the polling limit.
                 entry.attempted_at = now
                 try:
                     entry.snapshot = await fetch()
