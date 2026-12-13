@@ -7,6 +7,7 @@ import argparse
 import csv
 import io
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from commuter_mcp.settings import Settings
 MIN_SHARE_OF_PREVIOUS = 0.8
 _WEEKDAY_COLUMNS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _EXCEPTION_ADDED = "1"
+_GTFS_TIME = re.compile(r"\d{1,3}:[0-5]\d:[0-5]\d")
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +56,8 @@ def _rows(archive: zipfile.ZipFile, name: str, *, required: bool = True) -> Iter
             raise ScheduleRejected(f"The schedule zip has no {name}.")
         return
     with archive.open(name) as raw:
-        reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""))
+        # skipinitialspace: the upstream files pad after each comma, which would otherwise hide a quoted field.
+        reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""), skipinitialspace=True)
         header = [column.strip() for column in next(reader, [])]
         for fields in reader:
             if any(field.strip() for field in fields):
@@ -100,9 +103,14 @@ def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> None:
     trips = {row["trip_id"]: row for row in _rows(archive, "trips.txt")}
     stops: dict[str, list[tuple[int, str, str]]] = {}
     for row in _rows(archive, "stop_times.txt"):
-        if row["trip_id"] in trips:
-            time = row.get("departure_time") or row.get("arrival_time") or ""
-            stops.setdefault(row["trip_id"], []).append((int(row["stop_sequence"]), row["stop_id"], time))
+        if row["trip_id"] not in trips:
+            continue
+        time = row.get("departure_time") or row.get("arrival_time") or ""
+        if time and not _GTFS_TIME.fullmatch(time):
+            raise ScheduleRejected(
+                f"stop_times.txt has the time {time!r} for trip {row['trip_id']} at {row['stop_id']}."
+            )
+        stops.setdefault(row["trip_id"], []).append((int(row["stop_sequence"]), row["stop_id"], time))
     for trip_id, trip_stops in stops.items():
         trip = trips[trip_id]
         trip_stops.sort()
@@ -123,6 +131,7 @@ def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> None:
                     int(sequence == last_sequence),
                 )
                 for sequence, stop_id, time in trip_stops
+                if time  # a stop with no time is legal in GTFS; it cannot be offered as a departure
             ),
         )
 
@@ -190,6 +199,36 @@ def check_schedule(summary: BuildSummary, today: date, previous: BuildSummary | 
                 raise ScheduleRejected(f"The schedule has {now} {what}, down from {before}.")
 
 
+def _existing_summary(path: Path) -> BuildSummary | None:
+    """The summary of the schedule file already at `path`, or None when there is none to compare with."""
+    if not path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return _summarize(con)
+        finally:
+            con.close()
+    except (sqlite3.Error, ScheduleRejected, ValueError):
+        return None
+
+
+def install_schedule(zip_path: Path, published_at: datetime, out_path: Path, today: date) -> BuildSummary:
+    """Build a candidate beside `out_path`, check it against today and the file in use, then swap it in.
+
+    Raises ScheduleRejected, leaving the file in use untouched, when the candidate fails a check.
+    """
+    # Beside the target, so the final rename stays on one file system.
+    candidate = out_path.with_name(out_path.name + ".candidate")
+    try:
+        summary = build_schedule(zip_path, published_at, candidate)
+        check_schedule(summary, today, _existing_summary(out_path))
+        os.replace(candidate, out_path)
+    finally:
+        candidate.unlink(missing_ok=True)
+    return summary
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Download the GTFS schedule and build the SQLite schedule file.")
     parser.add_argument("--out", type=Path, required=True, help="where to write the schedule file")
@@ -200,21 +239,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Set SCHEDULE_ZIP_URL and SCHEDULE_PUBLISHED_URL first.", file=sys.stderr)
         return 2
 
-    # The candidate sits beside the target so the final rename stays on one file system.
-    candidate = args.out.with_name(args.out.name + ".candidate")
     try:
         with tempfile.TemporaryDirectory() as folder, httpx.Client(timeout=60, follow_redirects=True) as client:
             published_at = parse_published(client.get(settings.schedule_published_url).raise_for_status().text)
             zip_path = Path(folder) / "schedule.zip"
             zip_path.write_bytes(client.get(settings.schedule_zip_url).raise_for_status().content)
-            summary = build_schedule(zip_path, published_at, candidate)
-            check_schedule(summary, datetime.now(settings.tz).date())
-            os.replace(candidate, args.out)
+            summary = install_schedule(zip_path, published_at, args.out, datetime.now(settings.tz).date())
     except ScheduleRejected as rejected:
         print(f"Schedule rejected: {rejected}", file=sys.stderr)
         return 1
-    finally:
-        candidate.unlink(missing_ok=True)
 
     print(
         f"Wrote {args.out}: {summary.stations} stations, {summary.lines} lines, "
@@ -226,3 +259,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
