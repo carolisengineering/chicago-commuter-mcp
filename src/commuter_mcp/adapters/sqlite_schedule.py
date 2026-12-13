@@ -22,6 +22,10 @@ class SqliteScheduleRepository:
         try:
             # Read-only, and shared across threads: nothing here ever writes.
             self._con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+            # Reads every page once, so damage surfaces here and not on some later request.
+            damage = [row[0] for row in self._con.execute("PRAGMA quick_check(1)")]
+            if damage != ["ok"]:
+                raise sqlite3.DatabaseError(damage[0] if damage else "integrity check returned nothing")
             meta = dict(self._con.execute("SELECT key, value FROM meta"))
         except sqlite3.Error as error:
             raise ScheduleUnreadable(f"Cannot read the schedule file at {path}: {error}") from error

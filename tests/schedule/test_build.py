@@ -12,6 +12,7 @@ from commuter_mcp.schedule.build import (
     build_schedule,
     check_schedule,
     install_schedule,
+    main,
     parse_published,
 )
 from tests.conftest import write_gtfs_zip
@@ -151,3 +152,71 @@ def test_install_replaces_an_unreadable_old_file(gtfs_zip, tmp_path):
     out.write_text("not a schedule")
     install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
     assert _departures(out) == 21
+
+
+@pytest.mark.parametrize(
+    "file, old, new, message",
+    [
+        ("trips.txt", "trip_headsign, direction_id", "trip_headsign, heading", "trips.txt has no direction_id column"),
+        ("stops.txt", "stop_id, stop_name", "id, stop_name", "stops.txt has no stop_id column"),
+        ("stop_times.txt", "RED_RD101_V1_A, 18:00:00, 18:00:00, NORTHGATE, 2", "RED_RD101_V1_A, 18:00:00", "stop_times.txt line 6"),
+        ("stop_times.txt", "RED_RD101_V1_A, 18:00:00, 18:00:00, NORTHGATE, 2", "RED_RD101_V1_A, 18:00:00, 18:00:00, NORTHGATE, two", "stop_times.txt line 6"),
+        ("calendar.txt", "20270104, 20271231\nWE", "20270104, someday\nWE", "calendar.txt line 2"),
+        ("calendar_dates.txt", "WK, 20270705, 2", "WK, July 5, 2", "calendar_dates.txt line 2"),
+    ],
+)
+def test_bad_input_is_rejected_with_the_file_named(tmp_path, file, old, new, message):
+    zip_path = write_gtfs_zip(tmp_path / "z.zip", {file: (old, new)})
+    with pytest.raises(ScheduleRejected, match=message):
+        build_schedule(zip_path, PUBLISHED, tmp_path / "s.db")
+
+
+def test_published_time_must_have_a_time_zone(gtfs_zip, tmp_path):
+    with pytest.raises(ValueError, match="time zone"):
+        build_schedule(gtfs_zip, datetime(2027, 3, 9, 2, 20, 3), tmp_path / "s.db")
+    assert not (tmp_path / "s.db").exists()
+
+
+def test_stop_time_for_an_unknown_trip_is_counted(tmp_path):
+    zip_path = write_gtfs_zip(
+        tmp_path / "z.zip",
+        {"stop_times.txt": ("RED_RD101_V1_A, 18:00:00, 18:00:00, NORTHGATE, 2", "GHOST, 18:00:00, 18:00:00, NORTHGATE, 2")},
+    )
+    s = build_schedule(zip_path, PUBLISHED, tmp_path / "s.db")
+    assert (s.departures, s.skipped_stop_times) == (20, 1)
+
+
+def test_stop_time_at_an_unknown_stop_is_counted_and_does_not_end_the_trip(tmp_path):
+    zip_path = write_gtfs_zip(
+        tmp_path / "z.zip",
+        {"stop_times.txt": ("RED_RD101_V1_A, 18:10:00, 18:10:00, NORTHFIELD, 3", "RED_RD101_V1_A, 18:10:00, 18:10:00, NOWHERE, 3")},
+    )
+    out = tmp_path / "s.db"
+    s = build_schedule(zip_path, PUBLISHED, out)
+    assert (s.departures, s.skipped_stop_times) == (20, 1)
+    rows = sqlite3.connect(out).execute(
+        "SELECT station_id, terminates FROM departures WHERE trip_id='RED_RD101_V1_A' ORDER BY stop_sequence"
+    ).fetchall()
+    assert rows == [("CENTRAL", 0), ("NORTHGATE", 1)]
+
+
+def test_clean_build_skips_nothing(gtfs_zip, tmp_path):
+    assert build_schedule(gtfs_zip, PUBLISHED, tmp_path / "s.db").skipped_stop_times == 0
+
+
+def test_check_rejects_when_many_stop_times_were_skipped():
+    with pytest.raises(ScheduleRejected, match="skipped"):
+        check_schedule(dataclasses.replace(GOOD, skipped_stop_times=5), date(2027, 3, 10))
+    check_schedule(dataclasses.replace(GOOD, departures=2000, skipped_stop_times=5), date(2027, 3, 10))
+
+
+ENV_NAMES = ("SCHEDULE_ZIP_URL", "SCHEDULE_PUBLISHED_URL", "FEED_API_KEY", "FEED_TRIP_UPDATES_URL",
+             "FEED_VEHICLE_POSITIONS_URL", "FEED_ALERTS_URL", "DISCLAIMER")
+
+
+def test_main_without_schedule_urls_says_so_and_returns_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # no .env here
+    for name in ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    assert main(["--out", str(tmp_path / "s.db")]) == 2
+    assert "SCHEDULE_ZIP_URL" in capsys.readouterr().err
