@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from commuter_mcp.domain.errors import Ambiguous, DomainError, NotFound, Unavailable
-from commuter_mcp.domain.model import Departure, Line, SourceStamp, TimeReading
+from commuter_mcp.domain.model import Departure, Line, SourceStamp, StopUpdate, TimeReading, VehiclePosition
 from tests.doubles import NOW
 
 
@@ -43,3 +43,27 @@ def test_departure_defaults():
 def test_value_objects_are_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError):
         Line("RED", "Red Line").id = "X"
+
+
+def test_a_single_candidate_given_as_text_stays_whole():
+    assert NotFound("x", "North Gate").candidates == ("North Gate",)
+
+
+def test_time_reading_rejects_an_unknown_source():
+    with pytest.raises(ValueError):
+        TimeReading(NOW, "guessed")
+
+
+def test_stop_update_rejects_naive_times():
+    naive = NOW.replace(tzinfo=None)
+    with pytest.raises(ValueError):
+        StopUpdate("CENTRAL", arrival=naive, departure=None)
+    with pytest.raises(ValueError):
+        StopUpdate("CENTRAL", arrival=None, departure=naive)
+    assert StopUpdate("CENTRAL", arrival=None, departure=None).departure is None
+    assert StopUpdate("CENTRAL", arrival=NOW, departure=NOW).arrival == NOW
+
+
+def test_vehicle_position_rejects_a_naive_report_time():
+    with pytest.raises(ValueError):
+        VehiclePosition("RED", "101", NOW.date(), 41.9, -87.6, None, NOW.replace(tzinfo=None))

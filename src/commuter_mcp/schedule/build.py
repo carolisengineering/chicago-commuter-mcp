@@ -7,7 +7,6 @@ import argparse
 import csv
 import io
 import os
-import re
 import sqlite3
 import sys
 import tempfile
@@ -20,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from commuter_mcp.domain.service_day import GTFS_TIME
 from commuter_mcp.adapters.upstream_ids import direction_from_id, train_number_from_trip_id
 from commuter_mcp.schedule.schema import DDL, SCHEMA_VERSION
 from pydantic import ValidationError
@@ -30,7 +30,6 @@ MIN_SHARE_OF_PREVIOUS = 0.8
 MAX_SKIPPED_SHARE = 0.01
 _WEEKDAY_COLUMNS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _EXCEPTION_ADDED = "1"
-_GTFS_TIME = re.compile(r"\d{1,3}:[0-5]\d:[0-5]\d")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +102,7 @@ def _iso_date(gtfs_date: str) -> str:
 
 def _stop_time(row: dict[str, str]) -> tuple[str, int, str, str]:
     time = row["departure_time"] or row.get("arrival_time", "")
-    if time and not _GTFS_TIME.fullmatch(time):
+    if time and not GTFS_TIME.fullmatch(time):
         raise ValueError(f"{time!r} is not a schedule time")
     return row["trip_id"], int(row["stop_sequence"]), row["stop_id"], time
 
