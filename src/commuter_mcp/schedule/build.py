@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -22,9 +22,12 @@ import httpx
 
 from commuter_mcp.adapters.upstream_ids import direction_from_id, train_number_from_trip_id
 from commuter_mcp.schedule.schema import DDL, SCHEMA_VERSION
-from commuter_mcp.settings import Settings
+from pydantic import ValidationError
+
+from commuter_mcp.settings import BuildSettings
 
 MIN_SHARE_OF_PREVIOUS = 0.8
+MAX_SKIPPED_SHARE = 0.01
 _WEEKDAY_COLUMNS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _EXCEPTION_ADDED = "1"
 _GTFS_TIME = re.compile(r"\d{1,3}:[0-5]\d:[0-5]\d")
@@ -37,6 +40,7 @@ class BuildSummary:
     departures: int
     calendar_start: date
     calendar_end: date
+    skipped_stop_times: int = 0  # stop times naming a trip or stop the zip does not define
 
 
 class ScheduleRejected(Exception):
@@ -49,8 +53,13 @@ def parse_published(text: str) -> datetime:
     return datetime.strptime(stamp, "%m/%d/%y %I:%M:%S %p").replace(tzinfo=ZoneInfo(zone))
 
 
-def _rows(archive: zipfile.ZipFile, name: str, *, required: bool = True) -> Iterator[dict[str, str]]:
-    """Rows of one GTFS file as dictionaries, with every header and field stripped."""
+def _rows(
+    archive: zipfile.ZipFile, name: str, columns: Sequence[str], *, required: bool = True
+) -> Iterator[tuple[int, dict[str, str]]]:
+    """Rows of one GTFS file as (line number, dictionary), with every header and field stripped.
+
+    Rejects the schedule when the file, one of `columns`, or part of a row is missing.
+    """
     if name not in archive.namelist():
         if required:
             raise ScheduleRejected(f"The schedule zip has no {name}.")
@@ -59,58 +68,97 @@ def _rows(archive: zipfile.ZipFile, name: str, *, required: bool = True) -> Iter
         # skipinitialspace: the upstream files pad after each comma, which would otherwise hide a quoted field.
         reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""), skipinitialspace=True)
         header = [column.strip() for column in next(reader, [])]
+        for column in columns:
+            if column not in header:
+                raise ScheduleRejected(f"{name} has no {column} column.")
         for fields in reader:
-            if any(field.strip() for field in fields):
-                yield dict(zip(header, (field.strip() for field in fields)))
+            if not any(field.strip() for field in fields):
+                continue
+            if len(fields) < len(header):
+                raise ScheduleRejected(
+                    f"{name} line {reader.line_num} has {len(fields)} fields; the header has {len(header)}."
+                )
+            yield reader.line_num, dict(zip(header, (field.strip() for field in fields)))
+
+
+def _converted[T](
+    archive: zipfile.ZipFile,
+    name: str,
+    columns: Sequence[str],
+    convert: Callable[[dict[str, str]], T],
+    *,
+    required: bool = True,
+) -> Iterator[T]:
+    """Each row of a GTFS file passed through `convert`. A value it cannot read rejects the schedule."""
+    for line, row in _rows(archive, name, columns, required=required):
+        try:
+            yield convert(row)
+        except ValueError as error:
+            raise ScheduleRejected(f"{name} line {line}: {error}") from error
 
 
 def _iso_date(gtfs_date: str) -> str:
     return datetime.strptime(gtfs_date, "%Y%m%d").date().isoformat()
 
 
-def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> None:
-    con.executemany(
-        "INSERT INTO stations VALUES (?, ?)",
-        ((row["stop_id"], row["stop_name"]) for row in _rows(archive, "stops.txt")),
+def _stop_time(row: dict[str, str]) -> tuple[str, int, str, str]:
+    time = row["departure_time"] or row.get("arrival_time", "")
+    if time and not _GTFS_TIME.fullmatch(time):
+        raise ValueError(f"{time!r} is not a schedule time")
+    return row["trip_id"], int(row["stop_sequence"]), row["stop_id"], time
+
+
+def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> int:
+    """Fill every table from the zip. Returns how many stop times were skipped."""
+    stations = list(
+        _converted(archive, "stops.txt", ("stop_id", "stop_name"), lambda row: (row["stop_id"], row["stop_name"]))
     )
+    con.executemany("INSERT INTO stations VALUES (?, ?)", stations)
     con.executemany(
         "INSERT INTO lines VALUES (?, ?)",
-        (
-            (row["route_id"], row.get("route_long_name") or row.get("route_short_name") or row["route_id"])
-            for row in _rows(archive, "routes.txt")
+        _converted(
+            archive,
+            "routes.txt",
+            ("route_id",),
+            lambda row: (row["route_id"], row.get("route_long_name") or row.get("route_short_name") or row["route_id"]),
         ),
     )
     con.executemany(
         "INSERT INTO services VALUES (?, ?, ?, ?)",
-        (
-            (
+        _converted(
+            archive,
+            "calendar.txt",
+            ("service_id", *_WEEKDAY_COLUMNS, "start_date", "end_date"),
+            lambda row: (
                 row["service_id"],
                 "".join(str(index) for index, column in enumerate(_WEEKDAY_COLUMNS) if row[column] == "1"),
                 _iso_date(row["start_date"]),
                 _iso_date(row["end_date"]),
-            )
-            for row in _rows(archive, "calendar.txt")
+            ),
         ),
     )
     con.executemany(
         "INSERT INTO service_exceptions VALUES (?, ?, ?)",
-        (
-            (row["service_id"], _iso_date(row["date"]), int(row["exception_type"] == _EXCEPTION_ADDED))
-            for row in _rows(archive, "calendar_dates.txt", required=False)
+        _converted(
+            archive,
+            "calendar_dates.txt",
+            ("service_id", "date", "exception_type"),
+            lambda row: (row["service_id"], _iso_date(row["date"]), int(row["exception_type"] == _EXCEPTION_ADDED)),
+            required=False,
         ),
     )
 
-    trips = {row["trip_id"]: row for row in _rows(archive, "trips.txt")}
+    trip_columns = ("trip_id", "route_id", "service_id", "direction_id")
+    trips = {row["trip_id"]: row for _, row in _rows(archive, "trips.txt", trip_columns)}
+    station_ids = {station_id for station_id, _ in stations}
     stops: dict[str, list[tuple[int, str, str]]] = {}
-    for row in _rows(archive, "stop_times.txt"):
-        if row["trip_id"] not in trips:
-            continue
-        time = row.get("departure_time") or row.get("arrival_time") or ""
-        if time and not _GTFS_TIME.fullmatch(time):
-            raise ScheduleRejected(
-                f"stop_times.txt has the time {time!r} for trip {row['trip_id']} at {row['stop_id']}."
-            )
-        stops.setdefault(row["trip_id"], []).append((int(row["stop_sequence"]), row["stop_id"], time))
+    skipped = 0
+    stop_time_columns = ("trip_id", "departure_time", "stop_id", "stop_sequence")
+    for trip_id, sequence, stop_id, time in _converted(archive, "stop_times.txt", stop_time_columns, _stop_time):
+        if trip_id not in trips or stop_id not in station_ids:
+            skipped += 1  # refers to a trip or stop the zip does not define
+        elif time:  # a stop with no time is legal in GTFS; it cannot be offered as a departure
+            stops.setdefault(trip_id, []).append((sequence, stop_id, time))
     for trip_id, trip_stops in stops.items():
         trip = trips[trip_id]
         trip_stops.sort()
@@ -123,7 +171,7 @@ def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> None:
                     trip["service_id"],
                     trip["route_id"],
                     train_number_from_trip_id(trip_id),
-                    direction_from_id(trip.get("direction_id", "")),
+                    direction_from_id(trip["direction_id"]),
                     trip.get("trip_headsign", ""),
                     stop_id,
                     sequence,
@@ -131,12 +179,12 @@ def _load(archive: zipfile.ZipFile, con: sqlite3.Connection) -> None:
                     int(sequence == last_sequence),
                 )
                 for sequence, stop_id, time in trip_stops
-                if time  # a stop with no time is legal in GTFS; it cannot be offered as a departure
             ),
         )
+    return skipped
 
 
-def _summarize(con: sqlite3.Connection) -> BuildSummary:
+def _summarize(con: sqlite3.Connection, skipped_stop_times: int = 0) -> BuildSummary:
     def count(table: str) -> int:
         return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
@@ -153,11 +201,14 @@ def _summarize(con: sqlite3.Connection) -> BuildSummary:
         departures=count("departures"),
         calendar_start=date.fromisoformat(start),
         calendar_end=date.fromisoformat(end),
+        skipped_stop_times=skipped_stop_times,
     )
 
 
 def build_schedule(zip_path: Path, published_at: datetime, out_path: Path) -> BuildSummary:
     """Write the schedule file at `out_path`. A failed build leaves any existing file untouched."""
+    if published_at.tzinfo is None or published_at.utcoffset() is None:
+        raise ValueError("published_at must have a time zone")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     working = out_path.with_name(out_path.name + ".tmp")
     working.unlink(missing_ok=True)
@@ -170,8 +221,8 @@ def build_schedule(zip_path: Path, published_at: datetime, out_path: Path) -> Bu
                 (("schema_version", str(SCHEMA_VERSION)), ("published_at", published_at.isoformat())),
             )
             with zipfile.ZipFile(zip_path) as archive:
-                _load(archive, con)
-            summary = _summarize(con)
+                skipped = _load(archive, con)
+            summary = _summarize(con, skipped)
             con.commit()
         finally:
             con.close()
@@ -191,6 +242,11 @@ def check_schedule(summary: BuildSummary, today: date, previous: BuildSummary | 
         raise ScheduleRejected(
             f"Today ({today}) is outside the schedule's calendar "
             f"({summary.calendar_start} to {summary.calendar_end})."
+        )
+    if summary.skipped_stop_times > summary.departures * MAX_SKIPPED_SHARE:
+        raise ScheduleRejected(
+            f"{summary.skipped_stop_times} stop times were skipped because they name a trip or stop "
+            f"the schedule does not define; {summary.departures} were kept."
         )
     if previous is not None:
         for what in ("stations", "departures"):
@@ -234,9 +290,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="where to write the schedule file")
     args = parser.parse_args(argv)
 
-    settings = Settings()
-    if not settings.schedule_zip_url or not settings.schedule_published_url:
-        print("Set SCHEDULE_ZIP_URL and SCHEDULE_PUBLISHED_URL first.", file=sys.stderr)
+    try:
+        settings = BuildSettings()
+    except ValidationError:
+        print("Set SCHEDULE_ZIP_URL and SCHEDULE_PUBLISHED_URL first (and a valid AGENCY_TIMEZONE).", file=sys.stderr)
         return 2
 
     try:
@@ -252,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"Wrote {args.out}: {summary.stations} stations, {summary.lines} lines, "
         f"{summary.departures} departures, calendar {summary.calendar_start} to {summary.calendar_end}, "
-        f"published {published_at.isoformat()}."
+        f"published {published_at.isoformat()}, {summary.skipped_stop_times} stop times skipped."
     )
     return 0
 

@@ -38,8 +38,8 @@
 | `feed_trip_updates_url: str` | `FEED_TRIP_UPDATES_URL` | required |
 | `feed_vehicle_positions_url: str` | `FEED_VEHICLE_POSITIONS_URL` | required |
 | `feed_alerts_url: str` | `FEED_ALERTS_URL` | required |
-| `schedule_zip_url: str` | `SCHEDULE_ZIP_URL` | `""` (builder only) |
-| `schedule_published_url: str` | `SCHEDULE_PUBLISHED_URL` | `""` (builder only) |
+| `schedule_zip_url: str` | `SCHEDULE_ZIP_URL` | required; moved to `BuildSettings` in Plan 2 |
+| `schedule_published_url: str` | `SCHEDULE_PUBLISHED_URL` | required; moved to `BuildSettings` in Plan 2 |
 | `disclaimer: str` | `DISCLAIMER` | required, not blank |
 | `agency_timezone: str` | `AGENCY_TIMEZONE` | `America/Chicago` |
 | `realtime_ttl_seconds: int` | `REALTIME_TTL_SECONDS` | `30`, minimum 30 |
