@@ -1,0 +1,3 @@
+route_id, route_short_name, route_long_name, route_type
+RED, RED, Red Line, 2
+BLUE, BLUE, Blue Line, 2

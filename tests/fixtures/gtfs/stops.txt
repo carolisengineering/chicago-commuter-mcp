@@ -1,0 +1,6 @@
+stop_id, stop_name, stop_lat, stop_lon
+CENTRAL, Central Terminal, 41.8800, -87.6400
+NORTHGATE, North Gate, 41.9500, -87.6600
+NORTHFIELD, Northfield, 42.0200, -87.6800
+LAKESIDE, Lakeside, 41.8000, -87.5900
+HARBOR, Harbor Point, 41.7300, -87.5500
