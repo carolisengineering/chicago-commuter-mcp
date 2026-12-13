@@ -1,0 +1,31 @@
+"""Errors a service raises when it cannot answer. The tool registry turns them into error results."""
+
+from collections.abc import Sequence
+from typing import ClassVar
+
+
+class DomainError(Exception):
+    kind: ClassVar[str] = "error"
+
+    def __init__(self, message: str, candidates: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.message = message
+        self.candidates = tuple(candidates)
+
+
+class NotFound(DomainError):
+    """The input names no station, line or train."""
+
+    kind = "not_found"
+
+
+class Ambiguous(DomainError):
+    """The input matches more than one thing; candidates lists them."""
+
+    kind = "ambiguous"
+
+
+class Unavailable(DomainError):
+    """The data needed to answer cannot be had right now."""
+
+    kind = "unavailable"
