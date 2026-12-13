@@ -1,0 +1,85 @@
+import sqlite3
+from datetime import date, datetime
+
+import pytest
+
+from commuter_mcp.adapters.sqlite_schedule import ScheduleUnreadable, SqliteScheduleRepository
+from commuter_mcp.domain.model import SourceStamp, Station, TimeReading
+from commuter_mcp.domain.service_day import ServiceDay
+from tests.doubles import NOW, TZ, sample_schedule
+
+
+@pytest.fixture
+def repo(schedule_db):
+    return SqliteScheduleRepository(schedule_db, TZ)
+
+
+def test_matches_in_memory_schedule_for_every_station_and_day(repo):
+    expected = sample_schedule()
+    for station in ("CENTRAL", "NORTHGATE", "NORTHFIELD", "LAKESIDE", "HARBOR"):
+        for day in (date(2027, 3, 10), date(2027, 3, 13), date(2027, 7, 5)):
+            sd = ServiceDay(day, TZ)
+            assert list(repo.departures(station, sd)) == list(expected.departures(station, sd))
+
+
+def test_same_time_departures_are_ordered_by_line_then_train_number(schedule_db):
+    # The port fixes the order as (scheduled time, line ID, train number). The shared fixture has no ties, so add some.
+    con = sqlite3.connect(schedule_db)
+    for line, number in (("RED", "7"), ("BLUE", "9"), ("BLUE", "8")):
+        con.execute(
+            "INSERT INTO departures VALUES (?, 'WK', ?, ?, 'outbound', 'Somewhere', 'CENTRAL', 1, '09:00:00', 0)",
+            (f"{line}_X{number}_V1_A", line, number),
+        )
+    con.commit()
+    con.close()
+    got = SqliteScheduleRepository(schedule_db, TZ).departures("CENTRAL", ServiceDay(NOW.date(), TZ))
+    assert [(d.line_id, d.train_number) for d in got][:3] == [("BLUE", "8"), ("BLUE", "9"), ("RED", "7")]
+
+
+def test_to_station_filter(repo):
+    got = repo.departures("CENTRAL", ServiceDay(NOW.date(), TZ), "NORTHFIELD")
+    assert [d.train_number for d in got] == ["101", "103", "199"]
+
+
+def test_late_night_time_lands_on_next_calendar_day(repo):
+    last = repo.departures("NORTHFIELD", ServiceDay(NOW.date(), TZ))[-1]
+    assert last.scheduled == TimeReading(datetime(2027, 3, 11, 1, 10, tzinfo=TZ), "scheduled")
+    assert last.service_date == date(2027, 3, 10)
+
+
+def test_stations_lines_calendar_stamp(repo):
+    central = next(s for s in repo.stations() if s.id == "CENTRAL")
+    assert central == Station("CENTRAL", "Central Terminal", ("BLUE", "RED"))
+    assert {l.id for l in repo.lines()} == {"RED", "BLUE"}
+    assert repo.calendar().services_on(date(2027, 7, 5)) == {"WE"}
+    assert repo.stamp() == SourceStamp("schedule", datetime(2027, 3, 9, 2, 20, 3, tzinfo=TZ))
+    assert sorted(repo.lines_for_train("100", ServiceDay(NOW.date(), TZ))) == ["BLUE", "RED"]
+
+
+def test_calendar_matches_in_memory_schedule(repo):
+    assert repo.calendar() == sample_schedule().calendar()
+    assert set(repo.stations()) == set(sample_schedule().stations())
+    assert set(repo.lines()) == set(sample_schedule().lines())
+
+
+def test_refuses_missing_file_and_unknown_version(schedule_db, tmp_path):
+    with pytest.raises(ScheduleUnreadable):
+        SqliteScheduleRepository(tmp_path / "none.db", TZ)
+    con = sqlite3.connect(schedule_db)
+    con.execute("UPDATE meta SET value='999' WHERE key='schema_version'")
+    con.commit()
+    con.close()
+    with pytest.raises(ScheduleUnreadable):
+        SqliteScheduleRepository(schedule_db, TZ)
+
+
+def test_refuses_a_file_that_is_not_sqlite(tmp_path):
+    path = tmp_path / "junk.db"
+    path.write_text("this is not a database, it only has the right name\n" * 50)
+    with pytest.raises(ScheduleUnreadable):
+        SqliteScheduleRepository(path, TZ)
+
+
+def test_file_is_opened_read_only(schedule_db, repo):
+    with pytest.raises(sqlite3.OperationalError):
+        repo._con.execute("DELETE FROM stations")
