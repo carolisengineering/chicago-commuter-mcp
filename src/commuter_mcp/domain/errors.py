@@ -10,7 +10,8 @@ class DomainError(Exception):
     def __init__(self, message: str, candidates: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.message = message
-        self.candidates = tuple(candidates)
+        # A lone string is one candidate, not a sequence of characters.
+        self.candidates = (candidates,) if isinstance(candidates, str) else tuple(candidates)
 
 
 class NotFound(DomainError):

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 Direction = Literal["inbound", "outbound"]
 TimeSource = Literal["live", "scheduled"]
@@ -36,6 +36,8 @@ class TimeReading:
 
     def __post_init__(self) -> None:
         _require_aware(self.time, "TimeReading.time")
+        if self.source not in get_args(TimeSource):
+            raise ValueError(f"TimeReading.source must be one of {get_args(TimeSource)}, not {self.source!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,12 @@ class StopUpdate:
     skipped: bool = False
     no_data: bool = False
 
+    def __post_init__(self) -> None:
+        if self.arrival is not None:
+            _require_aware(self.arrival, "StopUpdate.arrival")
+        if self.departure is not None:
+            _require_aware(self.departure, "StopUpdate.departure")
+
 
 @dataclass(frozen=True, slots=True)
 class TripUpdate:
@@ -96,6 +104,9 @@ class VehiclePosition:
     longitude: float
     bearing: float | None
     reported_at: datetime
+
+    def __post_init__(self) -> None:
+        _require_aware(self.reported_at, "VehiclePosition.reported_at")
 
 
 @dataclass(frozen=True, slots=True)
