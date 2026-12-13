@@ -149,6 +149,16 @@ def test_matches_fake_for_every_station_and_day(repo):
             sd = ServiceDay(day, TZ)
             assert list(repo.departures(station, sd)) == list(fake.departures(station, sd))
 
+def test_same_time_departures_are_ordered_by_line_then_train_number(schedule_db):
+    # The port fixes the order as (scheduled time, line ID, train number). The shared fixture has no ties, so add some.
+    con = sqlite3.connect(schedule_db)
+    for line, number in (("RED", "7"), ("BLUE", "9"), ("BLUE", "8")):
+        con.execute("INSERT INTO departures VALUES (?, 'WK', ?, ?, 'outbound', 'Somewhere', 'CENTRAL', 1, '09:00:00', 0)",
+                    (f"{line}_X{number}_V1_A", line, number))
+    con.commit(); con.close()
+    got = SqliteScheduleRepository(schedule_db, TZ).departures("CENTRAL", ServiceDay(NOW.date(), TZ))
+    assert [(d.line_id, d.train_number) for d in got][:3] == [("BLUE", "8"), ("BLUE", "9"), ("RED", "7")]
+
 def test_to_station_filter(repo):
     got = repo.departures("CENTRAL", ServiceDay(NOW.date(), TZ), "NORTHFIELD")
     assert [d.train_number for d in got] == ["101", "103", "199"]

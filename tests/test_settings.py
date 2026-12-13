@@ -42,3 +42,8 @@ def test_rejects_bad_config(over):
 def test_allowed_hosts_splits_commas(monkeypatch):
     monkeypatch.setenv("ALLOWED_HOSTS", "a.example, b.example")
     assert make().allowed_hosts == ["a.example", "b.example"]
+
+
+def test_repr_does_not_show_the_api_key():
+    s = make(feed_api_key="super-secret-token")
+    assert "super-secret-token" not in repr(s) and "super-secret-token" not in str(s)

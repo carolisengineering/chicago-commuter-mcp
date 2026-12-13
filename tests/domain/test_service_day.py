@@ -47,3 +47,13 @@ def test_around_uses_the_agency_zone_not_the_callers():
 def test_rejects_malformed_time(bad):
     with pytest.raises(ValueError):
         ServiceDay(date(2027, 3, 10), TZ).at(bad)
+
+
+def test_around_rejects_a_naive_now():
+    with pytest.raises(ValueError):
+        ServiceDay.around(datetime(2027, 3, 11, 2, 0))
+
+
+def test_around_rejects_a_naive_now_even_with_a_zone():
+    with pytest.raises(ValueError):
+        ServiceDay.around(datetime(2027, 3, 11, 2, 0), TZ)

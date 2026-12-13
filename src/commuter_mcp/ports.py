@@ -46,8 +46,9 @@ class ScheduleRepository(Protocol):
     ) -> Sequence[Departure]:
         """Scheduled departures at a station for the services running on `day`.
 
-        Sorted by scheduled time, with no live time. With `to_station_id`, only
-        trains that reach that station later on the same trip.
+        Sorted by scheduled time, then line ID, then train number, so trains that
+        leave at the same moment always come back in the same order. No live time.
+        With `to_station_id`, only trains that reach that station later on the same trip.
         """
         ...
 

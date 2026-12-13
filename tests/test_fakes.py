@@ -7,7 +7,7 @@ from commuter_mcp.adapters.system_clock import SystemClock
 from commuter_mcp.domain.errors import Unavailable
 from commuter_mcp.domain.model import SourceStamp, TimeReading
 from commuter_mcp.domain.service_day import ServiceDay
-from tests.fakes import NOW, TZ, FakeFeed, FixedClock, dep, sample_schedule
+from tests.fakes import NOW, TZ, FakeFeed, FakeSchedule, FakeTrip, FixedClock, dep, sample_schedule
 
 
 def test_sample_schedule_departures_at_central():
@@ -101,3 +101,14 @@ def test_system_clock_reports_time_in_its_zone():
     now = SystemClock(TZ).now()
     assert now.tzinfo == TZ
     assert abs(now - datetime.now(TZ)) < timedelta(seconds=5)
+
+
+def test_departures_at_the_same_time_are_ordered_by_line_then_train_number():
+    base = sample_schedule()
+    same_time = [
+        FakeTrip("WK", line, number, "outbound", "Somewhere", (("CENTRAL", "09:00:00"), ("LAKESIDE", "09:30:00")))
+        for line, number in (("RED", "7"), ("BLUE", "9"), ("BLUE", "8"))
+    ]
+    schedule = FakeSchedule(base.stations(), base.lines(), base.calendar(), same_time)
+    got = schedule.departures("CENTRAL", ServiceDay(NOW.date(), TZ))
+    assert [(d.line_id, d.train_number) for d in got] == [("BLUE", "8"), ("BLUE", "9"), ("RED", "7")]

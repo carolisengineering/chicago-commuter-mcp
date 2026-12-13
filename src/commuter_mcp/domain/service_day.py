@@ -30,7 +30,13 @@ class ServiceDay:
 
     @classmethod
     def around(cls, now: datetime, tz: ZoneInfo | None = None) -> tuple["ServiceDay", "ServiceDay", "ServiceDay"]:
-        """Yesterday, today and tomorrow: the service days that can hold trains running near `now`."""
+        """Yesterday, today and tomorrow: the service days that can hold trains running near `now`.
+
+        `now` must be timezone-aware. Without `tz`, the zone is taken from `now`, which
+        trusts the caller's clock to report in the agency's time zone, as the Clock port requires.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
         if tz is None:
             if not isinstance(now.tzinfo, ZoneInfo):
                 raise ValueError("pass tz when now is not in a named time zone")
