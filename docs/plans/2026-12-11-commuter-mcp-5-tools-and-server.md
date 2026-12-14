@@ -224,6 +224,7 @@ def create_app(settings: Settings | None = None, *, schedule: ScheduleRepository
 ```
 
 - `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed(inner, clock, ttl, max_stale, fetch_timeout)`, with `fetch_timeout` from `settings.upstream_timeout_seconds` (the `httpx` client keeps the same value as its per-phase timeout); `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start.
+- Shutdown: the app's lifespan closes what `create_app` built, after the SDK app's own lifespan has finished: `SqliteScheduleRepository.close()` and the `httpx.AsyncClient`'s `aclose()`. A schedule or feed passed in as an override belongs to the caller and is not closed.
 - `build_server` creates `MCPServer("chicago-commuter-mcp")`, the four services (`LineStatusService` takes the clock), a `ToolRegistry(settings.disclaimer)`, then `register_tools` and `install`.
 - The app is `server.streamable_http_app(stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=settings.allowed_hosts, allowed_origins=[]))`, with `TransportSecuritySettings` from `mcp.server.transport_security`.
 - Add a route so every `/.well-known/{path:path}` request returns 404 with an empty body, whatever the SDK does in a later version.
