@@ -90,7 +90,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | --- | --- |
 | Station lookup | `ScheduleRepository` |
 | Departures | `ScheduleRepository`, `RealtimeFeed`, `Clock`, station lookup |
-| Line status | `ScheduleRepository`, `RealtimeFeed` |
+| Line status | `ScheduleRepository`, `RealtimeFeed`, `Clock` |
 | Train location | `ScheduleRepository`, `RealtimeFeed` |
 
 - **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once. It tries, in order: an exact station code, name or configured alias; the start of each word; the same letters with different spacing; then fuzzy matching, which must score 0.75 or more to count as a match. Station aliases come from config, because they are specific to the agency.

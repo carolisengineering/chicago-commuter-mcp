@@ -20,7 +20,7 @@ The work is split into five plans. Each one ends with a passing test suite and m
 | 2 | `2026-12-11-commuter-mcp-2-schedule.md` | Schedule Data | 6, 7, 8 | 3 | Plan 1 (Foundation). |
 | 3 | `2026-12-11-commuter-mcp-3-realtime.md` | Realtime Feeds | 9, 15 | 2 | Plan 1 (Foundation). Independent of Plan 2; the two can be done in either order. |
 | 3b | `2026-12-13-commuter-mcp-3b-realtime-hardening.md` | Realtime Hardening | 17, 18, 19 | 3 | Plan 3. |
-| 4 | `2026-12-11-commuter-mcp-4-services.md` | Services | 10, 11, 12 | 3 | Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `InMemoryFeed`. |
+| 4 | `2026-12-11-commuter-mcp-4-services.md` | Services | 10, 11, 12 | 3 | Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 (for Task 12's decoder change); the tests use `InMemoryFeed`. |
 | 5 | `2026-12-11-commuter-mcp-5-tools-and-server.md` | Tools and Server | 13, 14, 16 | 3 | Plans 1, 2, 3 and 4. |
 
 Plans 2 and 3 do not depend on each other. Plan 4 needs Plan 1 and the station lookup from Plan 2. Plan 5 needs all four before it.

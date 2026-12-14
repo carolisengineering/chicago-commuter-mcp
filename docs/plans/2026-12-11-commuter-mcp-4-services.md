@@ -10,7 +10,7 @@
 
 **Shared reference:** `2026-12-11-commuter-mcp-0-overview.md` holds the tech stack, the global constraints, the file structure and the shared test fixture. Read it first; every task here assumes it.
 
-**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `InMemoryFeed`.
+**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 (for Task 12's decoder change); the tests use `InMemoryFeed`.
 
 **Done when:** `uv run pytest` passes.
 
@@ -221,7 +221,7 @@ TrainLocationService(schedule, feed, clock)
 - `line_status` leaves out an alert that is not in effect at `clock.now()`. An alert with no periods is always in effect; otherwise it is in effect when any period has `start <= now < end`, an open side always matching.
 - `train_location`: positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. None: `NotFound("No train <n> in the schedule.")` if `lines_for_train` is empty for today, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
 
-- [ ] **Step 1: Write the failing tests.** Also add `test_line_status_leaves_out_an_ended_alert`, `test_line_status_leaves_out_an_alert_not_yet_started` and `test_alert_with_no_periods_is_always_listed` to the line status tests, and `test_alert_active_periods_are_read` to the decoder's test file. Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `InMemoryFeed` with those positions, and a `FixedClock()`.
+- [ ] **Step 1: Write the failing tests.** Also add `test_line_status_leaves_out_an_ended_alert`, `test_line_status_leaves_out_an_alert_not_yet_started` and `test_alert_with_no_periods_is_always_listed` to the line status tests, and `test_alert_active_periods_are_read` to the decoder's test file. Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, an `InMemoryFeed` with those positions, and a `FixedClock()`.
 
 ```python
 async def test_line_status_filters_by_line_and_accepts_name():
