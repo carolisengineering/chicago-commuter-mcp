@@ -223,10 +223,11 @@ def create_app(settings: Settings | None = None, *, schedule: ScheduleRepository
                feed: RealtimeFeed | None = None, clock: Clock | None = None) -> Starlette
 ```
 
-- `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed` with the two settings; `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start.
-- `build_server` creates `MCPServer("chicago-commuter-mcp")`, the four services, a `ToolRegistry(settings.disclaimer)`, then `register_tools` and `install`.
+- `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed(inner, clock, ttl, max_stale, fetch_timeout)`, with `fetch_timeout` from `settings.upstream_timeout_seconds` (the `httpx` client keeps the same value as its per-phase timeout); `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start.
+- `build_server` creates `MCPServer("chicago-commuter-mcp")`, the four services (`LineStatusService` takes the clock), a `ToolRegistry(settings.disclaimer)`, then `register_tools` and `install`.
 - The app is `server.streamable_http_app(stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=settings.allowed_hosts, allowed_origins=[]))`, with `TransportSecuritySettings` from `mcp.server.transport_security`.
 - Add a route so every `/.well-known/{path:path}` request returns 404 with an empty body, whatever the SDK does in a later version.
+- Logging: `create_app` configures logging once at `INFO`, and sets the `httpx` logger to `WARNING` so request URLs are not logged. `protobuf_feed.py` logs a warning for a non-200 response, naming the feed and the status code, never the URL or the token (`test_bad_status_is_logged_without_the_url_or_token`, using `caplog`), and a warning with the count when it skips unreadable entities (`test_skipped_entities_are_logged_with_a_count`). `caching_feed.py` logs a warning when a refresh fails, with the stored error's message (`test_failed_refresh_is_logged`).
 - Run command: `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -289,7 +290,7 @@ uv run python -m commuter_mcp.schedule.build --out data/schedule.db
 uv run uvicorn commuter_mcp.app:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
-Expected from the build: a printed summary with about 240 stations, 11 lines and about 70,000 departures. In a second terminal, list tools and call `next_trains` for a real station code with `curl` against `http://127.0.0.1:8080/mcp`, using the headers from `HEADERS`. Expected: an envelope with two sources and departures carrying live times. Then connect the MCP Inspector to the same address and call each of the five tools once.
+Expected from the build: a printed summary with about 240 stations, 11 lines and about 70,000 departures. In a second terminal, list tools and call `next_trains` for a real station code with `curl` against `http://127.0.0.1:8080/mcp`, using the headers from `HEADERS`. Expected: an envelope with two sources and departures carrying live times. Then connect the MCP Inspector to the same address and call each of the five tools once. While doing so, look for two things, each built only if seen, as Step 6 describes: stop updates that carry a `delay` and no `time` (if seen, `StopUpdate` gains `delay: timedelta | None` and the departures service applies it to the scheduled time), and trips with an empty `start_date` (if seen, `TripUpdate.service_date` becomes `date | None` and the departures service matches such an update against the service days in progress).
 
 - [ ] **Step 6: Note anything the real data showed** that a test did not cover, as a new failing test in the owning task's test file, and fix it.
 - [ ] **Step 7: Commit:** `feat: add composition root and HTTP app`.

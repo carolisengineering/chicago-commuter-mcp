@@ -199,14 +199,15 @@ async def test_unknown_line_lists_lines():
 
 **Files:**
 - Create: `src/commuter_mcp/services/line_status.py`, `services/train_location.py`
-- Test: `tests/services/test_line_status.py`, `tests/services/test_train_location.py`
+- Modify: `src/commuter_mcp/domain/model.py`, `src/commuter_mcp/adapters/protobuf_feed.py`
+- Test: `tests/services/test_line_status.py`, `tests/services/test_train_location.py`, `tests/adapters/test_protobuf_feed.py`
 
 **Interfaces:**
 - Consumes: `normalize_train_number(text) -> str` and `resolve_line(schedule, text) -> Line` from `services/departures.py`.
 - Produces:
 
 ```python
-LineStatusService(schedule, feed)
+LineStatusService(schedule, feed, clock)
     async def line_status(self, line: str) -> ToolResult
         # data: {"line": Line, "alerts": [{"header": str, "description": str, "url": str | None}, ...]}
 TrainLocationService(schedule, feed, clock)
@@ -216,9 +217,11 @@ TrainLocationService(schedule, feed, clock)
 ```
 
 - `line_status`: alerts whose `line_ids` contain the line. No alerts gives an empty list and the notice `No alerts are posted for this line.` It never says the line is running normally. Sources: the alerts stamp only. `Unavailable` from the feed passes through.
+- `Alert` gains a last field `active_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()`, each pair a start and an end, timezone-aware, `None` for an open side. `decode_alerts` fills it from `active_period`, with a `start` or `end` of zero as `None`.
+- `line_status` leaves out an alert that is not in effect at `clock.now()`. An alert with no periods is always in effect; otherwise it is in effect when any period has `start <= now < end`, an open side always matching.
 - `train_location`: positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. None: `NotFound("No train <n> in the schedule.")` if `lines_for_train` is empty for today, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
 
-- [ ] **Step 1: Write the failing tests.** Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `InMemoryFeed` with those positions, and a `FixedClock()`.
+- [ ] **Step 1: Write the failing tests.** Also add `test_line_status_leaves_out_an_ended_alert`, `test_line_status_leaves_out_an_alert_not_yet_started` and `test_alert_with_no_periods_is_always_listed` to the line status tests, and `test_alert_active_periods_are_read` to the decoder's test file; the line status tests pass a `FixedClock()` as the third argument. Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `InMemoryFeed` with those positions, and a `FixedClock()`.
 
 ```python
 async def test_line_status_filters_by_line_and_accepts_name():
