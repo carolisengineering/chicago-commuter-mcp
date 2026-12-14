@@ -37,6 +37,13 @@ _CANCELED = pb.TripDescriptor.CANCELED
 _ENTITY_ERRORS = (ValueError, OverflowError, OSError)
 
 
+def _text(value: str | bytes) -> str:
+    """A string field's value. The protobuf runtime returns bytes for text that is not valid UTF-8."""
+    if isinstance(value, bytes):
+        raise ValueError("text is not valid UTF-8")
+    return value
+
+
 def _at(seconds: int, tz: ZoneInfo) -> datetime:
     return datetime.fromtimestamp(seconds, tz)
 
@@ -80,12 +87,12 @@ def _decode[T](
 
 def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str | None:
     """The train number, or None when the entity has neither a vehicle label nor a trip ID."""
-    return vehicle.label or train_number_from_trip_id(trip.trip_id) or None
+    return _text(vehicle.label) or train_number_from_trip_id(_text(trip.trip_id)) or None
 
 
 def _service_date(trip: pb.TripDescriptor, fetched_at: datetime) -> date:
-    if trip.start_date:
-        return datetime.strptime(trip.start_date, "%Y%m%d").date()
+    if start_date := _text(trip.start_date):
+        return datetime.strptime(start_date, "%Y%m%d").date()
     return fetched_at.date()
 
 
@@ -97,7 +104,7 @@ def _stop_update(stu: pb.TripUpdate.StopTimeUpdate, tz: ZoneInfo) -> StopUpdate:
         return _at(seconds, tz) if seconds > 0 else None
 
     return StopUpdate(
-        stop_id=stu.stop_id,
+        stop_id=_text(stu.stop_id),
         arrival=event_time("arrival"),
         departure=event_time("departure"),
         skipped=stu.schedule_relationship == _SKIPPED,
@@ -113,7 +120,7 @@ def _trip_update(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> T
     if train_number is None:
         return None
     return TripUpdate(
-        line_id=tu.trip.route_id,
+        line_id=_text(tu.trip.route_id),
         train_number=train_number,
         service_date=_service_date(tu.trip, fetched_at),
         canceled=tu.trip.schedule_relationship == _CANCELED,
@@ -129,7 +136,7 @@ def _vehicle_position(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo)
     if train_number is None:
         return None
     return VehiclePosition(
-        line_id=v.trip.route_id,
+        line_id=_text(v.trip.route_id),
         train_number=train_number,
         service_date=_service_date(v.trip, fetched_at),
         latitude=v.position.latitude,
@@ -144,9 +151,9 @@ def _first_text(translated: pb.TranslatedString) -> str | None:
     translations = translated.translation
     for wanted in (lambda lang: lang == "en" or lang.startswith("en-"), lambda lang: lang == ""):
         for t in translations:
-            if wanted(t.language.lower()):
-                return t.text
-    return translations[0].text if translations else None
+            if wanted(_text(t.language).lower()):
+                return _text(t.text)
+    return _text(translations[0].text) if translations else None
 
 
 def _unique(values: Iterable[str]) -> tuple[str, ...]:
@@ -158,9 +165,9 @@ def _alert(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> Alert |
         return None
     a = entity.alert
     return Alert(
-        id=entity.id,
-        line_ids=_unique(i.route_id for i in a.informed_entity),
-        station_ids=_unique(i.stop_id for i in a.informed_entity),
+        id=_text(entity.id),
+        line_ids=_unique(_text(i.route_id) for i in a.informed_entity),
+        station_ids=_unique(_text(i.stop_id) for i in a.informed_entity),
         header=_first_text(a.header_text) or "",
         description=_first_text(a.description_text) or "",
         url=_first_text(a.url),

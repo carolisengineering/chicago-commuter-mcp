@@ -1,4 +1,5 @@
 import asyncio
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -8,6 +9,19 @@ from commuter_mcp.domain.model import Alert, FeedSnapshot, TripUpdate, VehiclePo
 from commuter_mcp.ports import Clock, RealtimeFeed
 
 _UNAVAILABLE = "Live train data is not available right now."
+
+
+def _release_frames(error: BaseException | None) -> None:
+    """Clear the locals of the finished frames in an error's traceback and in its cause chain.
+
+    A stored error would otherwise keep alive everything those frames held, such as a response
+    body. The message, the chain and the traceback lines stay. Frames still running are skipped.
+    """
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        traceback.clear_frames(error.__traceback__)
+        error = error.__cause__ or error.__context__
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +105,10 @@ class CachingRealtimeFeed:
             async with asyncio.timeout(self._fetch_timeout.total_seconds()):
                 snapshot = await fetch()
         except (Unavailable, TimeoutError) as error:
+            _release_frames(error)
             entry.error = error
         except Exception as error:
+            _release_frames(error)
             entry.error = error
             raise
         else:

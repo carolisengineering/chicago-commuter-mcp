@@ -320,3 +320,46 @@ async def test_connection_error_is_unavailable_without_leaking_details():
 async def test_html_page_with_status_200_is_unavailable():
     with pytest.raises(Unavailable):
         await feed_with(lambda r: httpx.Response(200, content=b"<!doctype html>")).alerts()
+
+
+_BAD = b"BADX"
+_INVALID_UTF8 = b"\xff\xfe\xfd\xfc"
+
+
+def _corrupt(m) -> bytes:
+    raw = m.SerializeToString()
+    assert raw.count(_BAD) == 1
+    return raw.replace(_BAD, _INVALID_UTF8)
+
+
+def _decoded_or_unavailable(decode, raw):
+    """Whatever the protobuf runtime does with invalid UTF-8, it is a skip or Unavailable, never another error."""
+    try:
+        return decode(raw, TZ).items
+    except Unavailable:
+        return None
+
+
+def test_trip_update_with_a_non_utf8_start_date_is_skipped_and_the_rest_kept():
+    m = message(); trip(m, "101", start_date="BADX"); trip(m, "103")
+    items = _decoded_or_unavailable(decode_trip_updates, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [u.train_number for u in items] == ["103"]
+
+
+def test_position_with_a_non_utf8_label_is_skipped_and_the_rest_kept():
+    m = message(); vehicle_entity(m, timestamp=1_804_000_100); vehicle_entity(m, timestamp=1_804_000_100)
+    m.entity[0].vehicle.vehicle.label = "BADX"
+    m.entity[1].id = "2"; m.entity[1].vehicle.vehicle.label = "103"
+    items = _decoded_or_unavailable(decode_vehicle_positions, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [p.train_number for p in items] == ["103"]
+
+
+def test_alert_with_non_utf8_text_is_skipped_and_the_rest_kept():
+    m = message()
+    m.entity.add(id="A1").alert.header_text.translation.add(text="BADX", language="en")
+    m.entity.add(id="A2").alert.header_text.translation.add(text="Delays", language="en")
+    items = _decoded_or_unavailable(decode_alerts, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [a.id for a in items] == ["A2"]

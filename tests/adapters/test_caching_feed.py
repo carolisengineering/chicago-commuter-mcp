@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import weakref
 from datetime import timedelta
 
 import pytest
@@ -225,3 +226,44 @@ async def test_refresh_in_flight_past_the_ttl_is_joined_not_doubled():      # Re
     first = asyncio.create_task(cache.alerts()); await asyncio.sleep(0); clock.advance(31)
     second = asyncio.create_task(cache.alerts()); await asyncio.sleep(0); feed.gate.set()
     await asyncio.gather(first, second); assert feed.calls["alerts"] == 1
+
+
+class _Payload:
+    """Stands in for a large response body; weakref-able so the test can see when it is freed."""
+
+
+class _HoldingFeed(InMemoryFeed):
+    """Fails from inside a nested frame that holds a payload in a local, as a decode failure does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.payload_ref = None
+
+    async def alerts(self):
+        payload = _Payload()
+        self.payload_ref = weakref.ref(payload)
+        self._decode(payload)
+
+    def _decode(self, payload):
+        raise Unavailable("The live feed returned unreadable data.")
+
+
+async def test_stored_refresh_error_does_not_keep_the_failed_fetchs_locals_alive():
+    feed = _HoldingFeed(); cache = make(feed, FixedClock())
+    with pytest.raises(Unavailable) as e: await cache.alerts()
+    gc.collect()
+    assert feed.payload_ref() is None
+    assert isinstance(e.value.__cause__, Unavailable)
+    assert str(e.value.__cause__) == "The live feed returned unreadable data."
+    assert cache._entries["alerts"].error is e.value.__cause__
+
+
+async def test_unexpected_error_releases_frames_and_still_reaches_the_waiter():
+    class Feed(_HoldingFeed):
+        def _decode(self, payload):
+            raise RuntimeError("boom")
+
+    feed = Feed(); cache = make(feed, FixedClock())
+    with pytest.raises(RuntimeError, match="boom"): await cache.alerts()
+    gc.collect()
+    assert feed.payload_ref() is None
