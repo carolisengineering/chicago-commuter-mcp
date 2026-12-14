@@ -168,12 +168,14 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 
 - Implemented by `CachingRealtimeFeed` (see Internal design).
 - In memory, per instance, one entry per feed, expiring after the realtime time-to-live.
-- **One refresh at a time.** A per-feed lock guards the refresh, so concurrent requests that arrive at expiry share a single upstream fetch instead of each making one.
+- **One refresh at a time.** Each feed has one shared refresh task. Concurrent requests that arrive at expiry join it instead of each making an upstream fetch. Callers wait through a shield, so a canceled caller does not stop the fetch, and the other riders still get the live data it fetches.
 - Each instance has its own cache. A fresh instance fetches again, which is fine: users still never reach the upstream feeds directly.
 - Store the feed's own timestamp with each cached entry. It becomes that feed's `SourceStamp`.
-- **Upstream timeout:** each fetch has a short timeout (default 5 seconds), so a hung upstream cannot hold the lock while requests queue behind it.
+- **Upstream timeout:** the refresh has a total deadline (default 5 seconds), in addition to the client's per-phase timeout, so a hung upstream cannot hold the refresh while requests queue behind it. A refresh that misses the deadline counts as a failed one.
 - **Failures are cached too.** After a failed refresh, the instance does not try that feed again until one time-to-live has passed. Without this, every request during an outage would retry upstream and break the polling limit.
 - **Last good entry:** keep it after it expires, for use when a refresh fails, but only up to a maximum age (default 5 minutes). Past that it is dropped, so old predictions are never served as `live` (see Failure behavior).
+- **Stamp age check:** a snapshot whose own timestamp is at least the maximum age old is never served, even when it was just fetched.
+- **Known limit:** an instance clock more than the maximum age ahead of the feed's clock would refuse live data. There is no allowance for this, because one would weaken the age check.
 
 **Static schedule pipeline**
 

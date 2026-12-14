@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from commuter_mcp.domain.errors import Unavailable
@@ -20,25 +20,37 @@ class _Fetched:
 
 @dataclass
 class _Entry:
-    """What is kept for one feed: the last good fetch and the last attempt."""
+    """What is kept for one feed: the last good fetch, the last attempt, the refresh task in
+    flight, and the error from the last failed refresh."""
 
     fetched: _Fetched | None = None
     attempted_at: datetime | None = None
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task: asyncio.Task[None] | None = None
+    error: Exception | None = None
 
 
 class CachingRealtimeFeed:
-    """Wraps a RealtimeFeed with a per-feed cache, one refresh at a time, and failure backoff.
+    """Wraps a RealtimeFeed with a per-feed cache, one shared refresh task per feed, and failure backoff.
 
     A snapshot is fresh for `ttl`. After a failed refresh the feed is not tried again until
-    `ttl` has passed. The last good snapshot covers failures for up to `max_stale`.
+    `ttl` has passed. The last good snapshot covers failures for up to `max_stale`. A refresh
+    that takes longer than `fetch_timeout` (measured on the event loop's clock) is a failed one.
+    Callers wait on the refresh through a shield, so a canceled caller never stops it.
     """
 
-    def __init__(self, inner: RealtimeFeed, clock: Clock, ttl: timedelta, max_stale: timedelta) -> None:
+    def __init__(
+        self,
+        inner: RealtimeFeed,
+        clock: Clock,
+        ttl: timedelta,
+        max_stale: timedelta,
+        fetch_timeout: timedelta,
+    ) -> None:
         self._inner = inner
         self._clock = clock
         self._ttl = ttl
         self._max_stale = max_stale
+        self._fetch_timeout = fetch_timeout
         self._entries = {
             "trip_updates": _Entry(),
             "vehicle_positions": _Entry(),
@@ -58,25 +70,45 @@ class CachingRealtimeFeed:
         entry = self._entries[name]
         if (fresh := self._fresh(entry)) is not None:
             return self._usable(fresh)
-        async with entry.lock:
-            if (fresh := self._fresh(entry)) is not None:
-                return self._usable(fresh)
+        if entry.task is None:
             now = self._clock.now()
-            if entry.attempted_at is None or now - entry.attempted_at >= self._ttl:
-                # Stamped before the call on purpose: any attempt, including one that is canceled
-                # or raises something unexpected, may have reached upstream, so it counts toward
-                # the polling limit.
-                entry.attempted_at = now
-                try:
-                    snapshot = await fetch()
-                except Unavailable:
-                    pass
-                else:
-                    entry.fetched = _Fetched(snapshot, now)
-                    return self._usable(snapshot)
-            if entry.fetched is not None and now - entry.fetched.at < self._max_stale:
-                return self._usable(entry.fetched.snapshot)
-            raise Unavailable(_UNAVAILABLE)
+            if entry.attempted_at is not None and now - entry.attempted_at < self._ttl:
+                return self._last_good(entry)
+            # Stamped before the fetch starts: the attempt counts toward the polling limit
+            # whatever happens to the callers.
+            entry.attempted_at = now
+            entry.task = asyncio.create_task(self._refresh(entry, fetch, now))
+            entry.task.add_done_callback(lambda task: self._finished(entry, task))
+        await asyncio.shield(entry.task)
+        if (fresh := self._fresh(entry)) is not None:
+            return self._usable(fresh)
+        return self._last_good(entry)
+
+    async def _refresh[T](
+        self, entry: _Entry, fetch: Callable[[], Awaitable[FeedSnapshot[T]]], attempted_at: datetime
+    ) -> None:
+        try:
+            async with asyncio.timeout(self._fetch_timeout.total_seconds()):
+                snapshot = await fetch()
+        except (Unavailable, TimeoutError) as error:
+            entry.error = error
+        except Exception as error:
+            entry.error = error
+            raise
+        else:
+            entry.fetched = _Fetched(snapshot, attempted_at)
+            entry.error = None
+
+    @staticmethod
+    def _finished(entry: _Entry, task: asyncio.Task[None]) -> None:
+        entry.task = None
+        if not task.cancelled():
+            task.exception()  # retrieved here, so it is never reported as unretrieved
+
+    def _last_good[T](self, entry: _Entry) -> FeedSnapshot[T]:
+        if entry.fetched is not None and self._clock.now() - entry.fetched.at < self._max_stale:
+            return self._usable(entry.fetched.snapshot)
+        raise Unavailable(_UNAVAILABLE) from entry.error
 
     def _usable[T](self, snapshot: FeedSnapshot[T]) -> FeedSnapshot[T]:
         """Return the snapshot only if its own stamp is less than `max_stale` old."""
