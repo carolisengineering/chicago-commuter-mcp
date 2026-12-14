@@ -212,12 +212,16 @@ class ProtobufRealtimeFeed:
         return decode_alerts(await self._get(self._urls.alerts), self._tz)
 
     async def _get(self, url: str) -> bytes:
+        # The body is asked for uncompressed and read exactly as sent, so the cap counts the bytes
+        # that arrive and a small compressed body can never expand past it. A body compressed
+        # anyway does not decode, and the feed is unreadable.
+        headers = {"Authorization": f"Bearer {self._token}", "Accept-Encoding": "identity"}
         try:
-            async with self._client.stream("GET", url, headers={"Authorization": f"Bearer {self._token}"}) as response:
+            async with self._client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
                     raise Unavailable(_UNREACHABLE)
                 body = bytearray()
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_raw():
                     body += chunk
                     if len(body) > _MAX_BODY_BYTES:
                         raise Unavailable(_UNREADABLE)

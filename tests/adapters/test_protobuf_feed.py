@@ -1,3 +1,4 @@
+import gzip
 from datetime import date, datetime
 
 import httpx
@@ -36,6 +37,8 @@ def trip(m, number, start_date="20270310"):
 
 
 def feed_with(handler) -> ProtobufRealtimeFeed:
+    # Handlers pass a body as `stream=httpx.ByteStream(...)`: httpx reads a `content=` body up
+    # front, and the client reads the raw stream, which a body already read no longer has.
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     urls = FeedUrls(
         "https://feed.example/trip_updates",
@@ -258,7 +261,7 @@ async def test_body_at_the_cap_is_accepted_and_one_byte_more_is_not(monkeypatch)
     m = message()
     m.entity.add(id="A1").alert.header_text.translation.add(text="Delays", language="en")
     body = m.SerializeToString()
-    feed = feed_with(lambda request: httpx.Response(200, content=body))
+    feed = feed_with(lambda request: httpx.Response(200, stream=httpx.ByteStream(body)))
     monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body))
     assert len((await feed.alerts()).items) == 1
     monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body) - 1)
@@ -286,11 +289,34 @@ async def test_sends_bearer_token_to_the_right_url(method):
 
     def handler(request):
         seen.append(request)
-        return httpx.Response(200, content=message().SerializeToString())
+        return httpx.Response(200, stream=httpx.ByteStream(message().SerializeToString()))
 
     await getattr(feed_with(handler), method)()
     assert seen[0].headers["authorization"] == "Bearer secret-token"
     assert str(seen[0].url) == f"https://feed.example/{method}"
+
+
+async def test_asks_for_an_uncompressed_body():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(message().SerializeToString()))
+
+    await feed_with(handler).alerts()
+    assert seen[0].headers["accept-encoding"] == "identity"
+
+
+async def test_compressed_body_is_counted_and_read_as_sent():
+    # The cap counts the bytes on the wire, so a compressed body is never expanded.
+    body = gzip.compress(message().SerializeToString())
+
+    def handler(request):
+        return httpx.Response(200, stream=httpx.ByteStream(body), headers={"content-encoding": "gzip"})
+
+    with pytest.raises(Unavailable) as e:
+        await feed_with(handler).alerts()
+    assert str(e.value) == "The live feed returned unreadable data."
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 503])
@@ -319,7 +345,7 @@ async def test_connection_error_is_unavailable_without_leaking_details():
 
 async def test_html_page_with_status_200_is_unavailable():
     with pytest.raises(Unavailable):
-        await feed_with(lambda r: httpx.Response(200, content=b"<!doctype html>")).alerts()
+        await feed_with(lambda r: httpx.Response(200, stream=httpx.ByteStream(b"<!doctype html>"))).alerts()
 
 
 _BAD = b"BADX"
