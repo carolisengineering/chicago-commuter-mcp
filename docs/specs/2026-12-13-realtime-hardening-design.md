@@ -1,6 +1,6 @@
 # Realtime feed hardening: design
 
-**Status:** draft for approval, December 13, 2026. Nothing here is built yet.
+**Status:** approved December 13, 2026; built in plan 3b (PR #7), December 14, 2026.
 
 **Parent spec:** `docs/design.md`. This document covers one follow-up to plan 3 (Realtime Feeds, PR #6).
 
@@ -58,7 +58,7 @@ Carol chose approach 1 on December 13, 2026.
 - **Malformed entity.** An entity that fails to read (bad `start_date`, out-of-range time) is skipped and the rest are returned. The whole feed is `Unavailable` when the bytes do not decode, the header timestamp is missing or out of range, or at least one entity of the feed's kind was malformed and none could be read. This replaces plan 3's rule that any parse failure fails the feed.
 - **Deleted entities.** An entity with `is_deleted` set is skipped.
 - **Alert language.** For header, description and URL: the first `en` translation (including `en-US` and similar), then the first with no language, then the first of any.
-- **Size cap.** The body is read as a stream and abandoned with `Unavailable` once it passes 10 MB (a module constant).
+- **Size cap.** The body is read as a stream and abandoned with `Unavailable` once it passes 10 MB (a module constant). The client asks for an uncompressed body and reads it as sent, so the cap counts the bytes that arrive (Carol's choice, December 14, 2026, after the final review found a compressed body could expand past the cap).
 
 ### No code
 
