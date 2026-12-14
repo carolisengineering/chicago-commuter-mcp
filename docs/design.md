@@ -81,7 +81,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 **The cache is a wrapper around the feed**
 
 - `CachingRealtimeFeed` implements the `RealtimeFeed` port and holds another `RealtimeFeed` (the upstream client) plus the `Clock`.
-- All cache behavior lives in this one class: expiry, the per-feed refresh lock, the last good entry and its maximum age, and not retrying after a failure (see Caching and schedule pipeline).
+- All cache behavior lives in this one class: expiry, the shared per-feed refresh task and its deadline, the last good entry and its maximum age, and not retrying after a failure (see Caching and schedule pipeline).
 - The composition root wraps the upstream client in it. Services receive a `RealtimeFeed` and cannot tell whether it is cached, and the upstream client knows nothing about caching.
 
 **Collaborators**
@@ -145,7 +145,7 @@ Tool handlers never build the envelope or set annotations themselves, so a new t
 - **Polling limit:** realtime data upstream updates every 30 seconds, so an instance never fetches a realtime feed more often than that. The time-to-live is one config value (see Secrets and config).
 - **API version: the newer one** (decided December 11, 2026). The credential issued is a single token, which matches the newer API: protobuf only, sent as a Bearer token. The older API (JSON or protobuf, key plus secret with basic auth) is not used. Confirmed the same day with a live fetch: all three realtime feeds returned GTFS-realtime 2.0 protobuf with the token, and the static zip and "published" file downloaded with no auth.
 - **One adapter.** A single `RealtimeFeed` adapter fetches protobuf with the Bearer token. If the API ever changes, the port keeps the change inside that one module.
-- **Decoder:** `gtfs-realtime-bindings` (PyPI).
+- **Decoder:** `gtfs-realtime-bindings` (PyPI). Alert text prefers an English translation. Deleted entities are ignored.
 - **Joining realtime to the schedule:** match on line, train number and service day, not on the raw trip ID. A trip ID such as `BNSF_BN1260_V2_B` has four parts: line, a letter prefix plus the train number, a version, and a letter for the calendar period. The version and period parts change over time, so raw IDs can stop matching between the agency publishing a new schedule and the pipeline deploying it. In the schedule checked on December 11, 2026, line plus train number plus service identified exactly one trip in all 3,852 cases.
 
 What the live feeds showed on December 11, 2026 (one evening's sample):
@@ -232,6 +232,7 @@ Data-handling rules:
 | Today is outside the schedule's calendar range | Schedule tools return an `unavailable` error. The schedule has expired and its times cannot be trusted |
 | Unknown station, line or train number | `not_found` error that names the input and, where possible, lists close matches in `candidates` |
 | Ambiguous station name | `ambiguous` error with the matching stations in `candidates` (see Tools) |
+| A realtime feed has entities that cannot be read | Skip them and use the rest. If none of that feed's entities can be read, treat the feed as unavailable |
 | Schedule data missing, unreadable or of an unknown schema version | The server fails to start. Cloud Run keeps serving the previous revision |
 
 - **Errors are domain types.** Services raise `NotFound`, `Ambiguous` or `Unavailable`, all subclasses of `DomainError` (see Internal design). The registration wrapper turns them into the envelope's `error` field in one place.

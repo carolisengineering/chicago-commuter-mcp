@@ -4,6 +4,7 @@ import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
 
+from commuter_mcp.adapters import protobuf_feed
 from commuter_mcp.adapters.protobuf_feed import (
     FeedUrls,
     ProtobufRealtimeFeed,
@@ -25,6 +26,13 @@ def message(ts=1_804_000_000) -> pb.FeedMessage:
     m.header.gtfs_realtime_version = "2.0"
     m.header.timestamp = ts
     return m
+
+
+def trip(m, number, start_date="20270310"):
+    t = m.entity.add(id=number).trip_update
+    t.trip.route_id, t.trip.start_date = "RED", start_date
+    t.vehicle.label = number
+    return t
 
 
 def feed_with(handler) -> ProtobufRealtimeFeed:
@@ -190,6 +198,86 @@ def test_bad_start_date_is_unavailable():
 def test_out_of_range_timestamp_is_unavailable():
     with pytest.raises(Unavailable):
         decode_alerts(message(ts=2**62).SerializeToString(), TZ)
+
+
+def test_one_malformed_trip_update_is_skipped_and_the_rest_kept():
+    m = message(); trip(m, "101", start_date="not-a-date"); trip(m, "103")
+    assert [u.train_number for u in decode_trip_updates(m.SerializeToString(), TZ).items] == ["103"]
+
+
+def test_one_malformed_position_is_skipped_and_the_rest_kept():
+    m = message(); vehicle_entity(m, timestamp=2**62); vehicle_entity(m, timestamp=1_804_000_100)
+    assert len(decode_vehicle_positions(m.SerializeToString(), TZ).items) == 1
+
+
+def test_feed_with_only_malformed_entities_is_unavailable():
+    m = message(); trip(m, "101", start_date="x"); trip(m, "103", start_date="y"); m.entity.add(id="a").alert.SetInParent()
+    with pytest.raises(Unavailable):
+        decode_trip_updates(m.SerializeToString(), TZ)
+
+
+def _deleted_trip(m):
+    trip(m, "101")
+
+
+def _deleted_position(m):
+    vehicle_entity(m)
+
+
+def _deleted_alert(m):
+    m.entity.add(id="A1").alert.header_text.translation.add(text="x", language="en")
+
+
+@pytest.mark.parametrize("add, decode", [
+    (_deleted_trip, decode_trip_updates),
+    (_deleted_position, decode_vehicle_positions),
+    (_deleted_alert, decode_alerts),
+])
+def test_deleted_entities_are_skipped(add, decode):
+    m = message(); add(m); m.entity[0].is_deleted = True
+    assert decode(m.SerializeToString(), TZ).items == ()
+
+
+@pytest.mark.parametrize("translations, expected", [
+    ([("es", "Obras"), ("en-US", "Track work")], "Track work"),
+    ([("es", "Obras"), ("", "Track work")], "Track work"),
+    ([("es", "Obras"), ("fr", "Travaux")], "Obras"),
+    ([("EN", "Track work"), ("en", "Other")], "Track work"),
+])
+def test_alert_text_prefers_english(translations, expected):
+    m = message()
+    a = m.entity.add(id="A1").alert
+    for text in (a.header_text, a.description_text, a.url):
+        for language, value in translations:
+            text.translation.add(text=value, language=language)
+    alert = decode_alerts(m.SerializeToString(), TZ).items[0]
+    assert (alert.header, alert.description, alert.url) == (expected, expected, expected)
+
+
+async def test_body_at_the_cap_is_accepted_and_one_byte_more_is_not(monkeypatch):
+    m = message()
+    m.entity.add(id="A1").alert.header_text.translation.add(text="Delays", language="en")
+    body = m.SerializeToString()
+    feed = feed_with(lambda request: httpx.Response(200, content=body))
+    monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body))
+    assert len((await feed.alerts()).items) == 1
+    monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body) - 1)
+    with pytest.raises(Unavailable, match="The live feed returned unreadable data."):
+        await feed.alerts()
+
+
+class _DroppedStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"\x0a\x02"
+        raise httpx.ReadError("connection reset")
+
+
+async def test_connection_dropped_mid_body_is_unavailable():
+    feed = feed_with(lambda request: httpx.Response(200, stream=_DroppedStream()))
+    with pytest.raises(Unavailable) as info:
+        await feed.alerts()
+    assert str(info.value) == "The live feed could not be reached."
+    assert "secret-token" not in str(info.value) and "feed.example" not in str(info.value)
 
 
 @pytest.mark.parametrize("method", ["trip_updates", "vehicle_positions", "alerts"])

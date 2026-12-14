@@ -1,6 +1,6 @@
 """Upstream client for the three GTFS-realtime feeds: protobuf bytes in, domain objects out."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -23,17 +23,18 @@ from commuter_mcp.domain.model import (
 _UNREADABLE = "The live feed returned unreadable data."
 _UNREACHABLE = "The live feed could not be reached."
 
+_MAX_BODY_BYTES = 10 * 1024 * 1024
+
 _NO_DATA = pb.TripUpdate.StopTimeUpdate.NO_DATA
 _SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
 _CANCELED = pb.TripDescriptor.CANCELED
 
-# What a malformed message can raise while it is being read:
-# - DecodeError: ParseFromString on bytes that are not a protobuf message.
-# - ValueError: strptime on a bad start_date, the missing header timestamp check in
-#   _decode, or datetime.fromtimestamp on a timestamp whose year is out of range.
+# What a malformed entity can raise while it is being read:
+# - ValueError: strptime on a bad start_date, or datetime.fromtimestamp on a timestamp
+#   whose year is out of range.
 # - OverflowError, OSError: datetime.fromtimestamp on a timestamp too large for the
 #   platform's time functions. Which one depends on the platform and the value.
-_PARSE_ERRORS = (DecodeError, ValueError, OverflowError, OSError)
+_ENTITY_ERRORS = (ValueError, OverflowError, OSError)
 
 
 def _at(seconds: int, tz: ZoneInfo) -> datetime:
@@ -44,19 +45,37 @@ def _decode[T](
     raw: bytes,
     tz: ZoneInfo,
     source: str,
-    read_entities: Callable[[Iterable[pb.FeedEntity], datetime, ZoneInfo], Iterable[T]],
+    read_entity: Callable[[pb.FeedEntity, datetime, ZoneInfo], T | None],
 ) -> FeedSnapshot[T]:
-    """Parse a feed message and read its entities; any parse failure is Unavailable."""
+    """Parse a feed message and read its entities.
+
+    A message that does not parse, or whose header timestamp is missing or out of range, is
+    Unavailable. An entity that cannot be read is skipped and counted; the feed is Unavailable
+    only when nothing was read and at least one entity was skipped for that reason.
+    """
     try:
         message = pb.FeedMessage()
         message.ParseFromString(raw)
         if not message.header.timestamp:
             raise ValueError("no header timestamp")
         fetched_at = _at(message.header.timestamp, tz)
-        items = tuple(read_entities(message.entity, fetched_at, tz))
-    except _PARSE_ERRORS:
+    except (DecodeError, *_ENTITY_ERRORS):
         raise Unavailable(_UNREADABLE) from None
-    return FeedSnapshot(items, SourceStamp(source, fetched_at))
+    items: list[T] = []
+    malformed = 0
+    for entity in message.entity:
+        if entity.is_deleted:
+            continue
+        try:
+            item = read_entity(entity, fetched_at, tz)
+        except _ENTITY_ERRORS:
+            malformed += 1
+            continue
+        if item is not None:
+            items.append(item)
+    if malformed and not items:
+        raise Unavailable(_UNREADABLE)
+    return FeedSnapshot(tuple(items), SourceStamp(source, fetched_at))
 
 
 def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str | None:
@@ -86,75 +105,78 @@ def _stop_update(stu: pb.TripUpdate.StopTimeUpdate, tz: ZoneInfo) -> StopUpdate:
     )
 
 
-def _trip_updates(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[TripUpdate]:
-    for entity in entities:
-        if not entity.HasField("trip_update"):
-            continue
-        tu = entity.trip_update
-        train_number = _train_number(tu.trip, tu.vehicle)
-        if train_number is None:
-            continue
-        yield TripUpdate(
-            line_id=tu.trip.route_id,
-            train_number=train_number,
-            service_date=_service_date(tu.trip, fetched_at),
-            canceled=tu.trip.schedule_relationship == _CANCELED,
-            stops=tuple(_stop_update(stu, tz) for stu in tu.stop_time_update),
-        )
+def _trip_update(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> TripUpdate | None:
+    if not entity.HasField("trip_update"):
+        return None
+    tu = entity.trip_update
+    train_number = _train_number(tu.trip, tu.vehicle)
+    if train_number is None:
+        return None
+    return TripUpdate(
+        line_id=tu.trip.route_id,
+        train_number=train_number,
+        service_date=_service_date(tu.trip, fetched_at),
+        canceled=tu.trip.schedule_relationship == _CANCELED,
+        stops=tuple(_stop_update(stu, tz) for stu in tu.stop_time_update),
+    )
 
 
-def _vehicle_positions(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[VehiclePosition]:
-    for entity in entities:
-        if not entity.HasField("vehicle"):
-            continue
-        v = entity.vehicle
-        train_number = _train_number(v.trip, v.vehicle)
-        if train_number is None:
-            continue
-        yield VehiclePosition(
-            line_id=v.trip.route_id,
-            train_number=train_number,
-            service_date=_service_date(v.trip, fetched_at),
-            latitude=v.position.latitude,
-            longitude=v.position.longitude,
-            bearing=v.position.bearing if v.position.HasField("bearing") else None,
-            reported_at=_at(v.timestamp, tz) if v.timestamp else fetched_at,
-        )
+def _vehicle_position(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> VehiclePosition | None:
+    if not entity.HasField("vehicle"):
+        return None
+    v = entity.vehicle
+    train_number = _train_number(v.trip, v.vehicle)
+    if train_number is None:
+        return None
+    return VehiclePosition(
+        line_id=v.trip.route_id,
+        train_number=train_number,
+        service_date=_service_date(v.trip, fetched_at),
+        latitude=v.position.latitude,
+        longitude=v.position.longitude,
+        bearing=v.position.bearing if v.position.HasField("bearing") else None,
+        reported_at=_at(v.timestamp, tz) if v.timestamp else fetched_at,
+    )
 
 
-def _first_text(translated: pb.TranslatedString) -> str:
-    return translated.translation[0].text if translated.translation else ""
+def _first_text(translated: pb.TranslatedString) -> str | None:
+    """The English translation, else one with no language, else the first; None when there are none."""
+    translations = translated.translation
+    for wanted in (lambda lang: lang == "en" or lang.startswith("en-"), lambda lang: lang == ""):
+        for t in translations:
+            if wanted(t.language.lower()):
+                return t.text
+    return translations[0].text if translations else None
 
 
 def _unique(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
 
 
-def _alerts(entities: Iterable[pb.FeedEntity], fetched_at: datetime, tz: ZoneInfo) -> Iterator[Alert]:
-    for entity in entities:
-        if not entity.HasField("alert"):
-            continue
-        a = entity.alert
-        yield Alert(
-            id=entity.id,
-            line_ids=_unique(i.route_id for i in a.informed_entity),
-            station_ids=_unique(i.stop_id for i in a.informed_entity),
-            header=_first_text(a.header_text),
-            description=_first_text(a.description_text),
-            url=_first_text(a.url) if a.HasField("url") and a.url.translation else None,
-        )
+def _alert(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> Alert | None:
+    if not entity.HasField("alert"):
+        return None
+    a = entity.alert
+    return Alert(
+        id=entity.id,
+        line_ids=_unique(i.route_id for i in a.informed_entity),
+        station_ids=_unique(i.stop_id for i in a.informed_entity),
+        header=_first_text(a.header_text) or "",
+        description=_first_text(a.description_text) or "",
+        url=_first_text(a.url),
+    )
 
 
 def decode_trip_updates(raw: bytes, tz: ZoneInfo) -> FeedSnapshot[TripUpdate]:
-    return _decode(raw, tz, "trip_updates", _trip_updates)
+    return _decode(raw, tz, "trip_updates", _trip_update)
 
 
 def decode_vehicle_positions(raw: bytes, tz: ZoneInfo) -> FeedSnapshot[VehiclePosition]:
-    return _decode(raw, tz, "vehicle_positions", _vehicle_positions)
+    return _decode(raw, tz, "vehicle_positions", _vehicle_position)
 
 
 def decode_alerts(raw: bytes, tz: ZoneInfo) -> FeedSnapshot[Alert]:
-    return _decode(raw, tz, "alerts", _alerts)
+    return _decode(raw, tz, "alerts", _alert)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,9 +206,14 @@ class ProtobufRealtimeFeed:
 
     async def _get(self, url: str) -> bytes:
         try:
-            response = await self._client.get(url, headers={"Authorization": f"Bearer {self._token}"})
+            async with self._client.stream("GET", url, headers={"Authorization": f"Bearer {self._token}"}) as response:
+                if response.status_code != 200:
+                    raise Unavailable(_UNREACHABLE)
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body += chunk
+                    if len(body) > _MAX_BODY_BYTES:
+                        raise Unavailable(_UNREADABLE)
         except httpx.HTTPError:
             raise Unavailable(_UNREACHABLE) from None
-        if response.status_code != 200:
-            raise Unavailable(_UNREACHABLE)
-        return response.content
+        return bytes(body)
