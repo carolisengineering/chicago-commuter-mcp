@@ -1,9 +1,11 @@
+import gzip
 from datetime import date, datetime
 
 import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
 
+from commuter_mcp.adapters import protobuf_feed
 from commuter_mcp.adapters.protobuf_feed import (
     FeedUrls,
     ProtobufRealtimeFeed,
@@ -27,7 +29,16 @@ def message(ts=1_804_000_000) -> pb.FeedMessage:
     return m
 
 
+def trip(m, number, start_date="20270310"):
+    t = m.entity.add(id=number).trip_update
+    t.trip.route_id, t.trip.start_date = "RED", start_date
+    t.vehicle.label = number
+    return t
+
+
 def feed_with(handler) -> ProtobufRealtimeFeed:
+    # Handlers pass a body as `stream=httpx.ByteStream(...)`: httpx reads a `content=` body up
+    # front, and the client reads the raw stream, which a body already read no longer has.
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     urls = FeedUrls(
         "https://feed.example/trip_updates",
@@ -192,17 +203,120 @@ def test_out_of_range_timestamp_is_unavailable():
         decode_alerts(message(ts=2**62).SerializeToString(), TZ)
 
 
+def test_one_malformed_trip_update_is_skipped_and_the_rest_kept():
+    m = message(); trip(m, "101", start_date="not-a-date"); trip(m, "103")
+    assert [u.train_number for u in decode_trip_updates(m.SerializeToString(), TZ).items] == ["103"]
+
+
+def test_one_malformed_position_is_skipped_and_the_rest_kept():
+    m = message(); vehicle_entity(m, timestamp=2**62); vehicle_entity(m, timestamp=1_804_000_100)
+    assert len(decode_vehicle_positions(m.SerializeToString(), TZ).items) == 1
+
+
+def test_feed_with_only_malformed_entities_is_unavailable():
+    m = message(); trip(m, "101", start_date="x"); trip(m, "103", start_date="y"); m.entity.add(id="a").alert.SetInParent()
+    with pytest.raises(Unavailable):
+        decode_trip_updates(m.SerializeToString(), TZ)
+
+
+def _deleted_trip(m):
+    trip(m, "101")
+
+
+def _deleted_position(m):
+    vehicle_entity(m)
+
+
+def _deleted_alert(m):
+    m.entity.add(id="A1").alert.header_text.translation.add(text="x", language="en")
+
+
+@pytest.mark.parametrize("add, decode", [
+    (_deleted_trip, decode_trip_updates),
+    (_deleted_position, decode_vehicle_positions),
+    (_deleted_alert, decode_alerts),
+])
+def test_deleted_entities_are_skipped(add, decode):
+    m = message(); add(m); m.entity[0].is_deleted = True
+    assert decode(m.SerializeToString(), TZ).items == ()
+
+
+@pytest.mark.parametrize("translations, expected", [
+    ([("es", "Obras"), ("en-US", "Track work")], "Track work"),
+    ([("es", "Obras"), ("", "Track work")], "Track work"),
+    ([("es", "Obras"), ("fr", "Travaux")], "Obras"),
+    ([("EN", "Track work"), ("en", "Other")], "Track work"),
+])
+def test_alert_text_prefers_english(translations, expected):
+    m = message()
+    a = m.entity.add(id="A1").alert
+    for text in (a.header_text, a.description_text, a.url):
+        for language, value in translations:
+            text.translation.add(text=value, language=language)
+    alert = decode_alerts(m.SerializeToString(), TZ).items[0]
+    assert (alert.header, alert.description, alert.url) == (expected, expected, expected)
+
+
+async def test_body_at_the_cap_is_accepted_and_one_byte_more_is_not(monkeypatch):
+    m = message()
+    m.entity.add(id="A1").alert.header_text.translation.add(text="Delays", language="en")
+    body = m.SerializeToString()
+    feed = feed_with(lambda request: httpx.Response(200, stream=httpx.ByteStream(body)))
+    monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body))
+    assert len((await feed.alerts()).items) == 1
+    monkeypatch.setattr(protobuf_feed, "_MAX_BODY_BYTES", len(body) - 1)
+    with pytest.raises(Unavailable, match="The live feed returned unreadable data."):
+        await feed.alerts()
+
+
+class _DroppedStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"\x0a\x02"
+        raise httpx.ReadError("connection reset")
+
+
+async def test_connection_dropped_mid_body_is_unavailable():
+    feed = feed_with(lambda request: httpx.Response(200, stream=_DroppedStream()))
+    with pytest.raises(Unavailable) as info:
+        await feed.alerts()
+    assert str(info.value) == "The live feed could not be reached."
+    assert "secret-token" not in str(info.value) and "feed.example" not in str(info.value)
+
+
 @pytest.mark.parametrize("method", ["trip_updates", "vehicle_positions", "alerts"])
 async def test_sends_bearer_token_to_the_right_url(method):
     seen = []
 
     def handler(request):
         seen.append(request)
-        return httpx.Response(200, content=message().SerializeToString())
+        return httpx.Response(200, stream=httpx.ByteStream(message().SerializeToString()))
 
     await getattr(feed_with(handler), method)()
     assert seen[0].headers["authorization"] == "Bearer secret-token"
     assert str(seen[0].url) == f"https://feed.example/{method}"
+
+
+async def test_asks_for_an_uncompressed_body():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(message().SerializeToString()))
+
+    await feed_with(handler).alerts()
+    assert seen[0].headers["accept-encoding"] == "identity"
+
+
+async def test_compressed_body_is_counted_and_read_as_sent():
+    # The cap counts the bytes on the wire, so a compressed body is never expanded.
+    body = gzip.compress(message().SerializeToString())
+
+    def handler(request):
+        return httpx.Response(200, stream=httpx.ByteStream(body), headers={"content-encoding": "gzip"})
+
+    with pytest.raises(Unavailable) as e:
+        await feed_with(handler).alerts()
+    assert str(e.value) == "The live feed returned unreadable data."
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 503])
@@ -231,4 +345,47 @@ async def test_connection_error_is_unavailable_without_leaking_details():
 
 async def test_html_page_with_status_200_is_unavailable():
     with pytest.raises(Unavailable):
-        await feed_with(lambda r: httpx.Response(200, content=b"<!doctype html>")).alerts()
+        await feed_with(lambda r: httpx.Response(200, stream=httpx.ByteStream(b"<!doctype html>"))).alerts()
+
+
+_BAD = b"BADX"
+_INVALID_UTF8 = b"\xff\xfe\xfd\xfc"
+
+
+def _corrupt(m) -> bytes:
+    raw = m.SerializeToString()
+    assert raw.count(_BAD) == 1
+    return raw.replace(_BAD, _INVALID_UTF8)
+
+
+def _decoded_or_unavailable(decode, raw):
+    """Whatever the protobuf runtime does with invalid UTF-8, it is a skip or Unavailable, never another error."""
+    try:
+        return decode(raw, TZ).items
+    except Unavailable:
+        return None
+
+
+def test_trip_update_with_a_non_utf8_start_date_is_skipped_and_the_rest_kept():
+    m = message(); trip(m, "101", start_date="BADX"); trip(m, "103")
+    items = _decoded_or_unavailable(decode_trip_updates, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [u.train_number for u in items] == ["103"]
+
+
+def test_position_with_a_non_utf8_label_is_skipped_and_the_rest_kept():
+    m = message(); vehicle_entity(m, timestamp=1_804_000_100); vehicle_entity(m, timestamp=1_804_000_100)
+    m.entity[0].vehicle.vehicle.label = "BADX"
+    m.entity[1].id = "2"; m.entity[1].vehicle.vehicle.label = "103"
+    items = _decoded_or_unavailable(decode_vehicle_positions, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [p.train_number for p in items] == ["103"]
+
+
+def test_alert_with_non_utf8_text_is_skipped_and_the_rest_kept():
+    m = message()
+    m.entity.add(id="A1").alert.header_text.translation.add(text="BADX", language="en")
+    m.entity.add(id="A2").alert.header_text.translation.add(text="Delays", language="en")
+    items = _decoded_or_unavailable(decode_alerts, _corrupt(m))
+    assert items is not None, "expected a skip, not a whole-message failure"
+    assert [a.id for a in items] == ["A2"]

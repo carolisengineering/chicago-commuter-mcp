@@ -10,7 +10,7 @@
 
 **Shared reference:** `2026-12-11-commuter-mcp-0-overview.md` holds the tech stack, the global constraints, the file structure and the shared test fixture. Read it first; every task here assumes it.
 
-**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 is not needed; the tests use `InMemoryFeed`.
+**Needs:** Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 (for Task 12's decoder change); the tests use `InMemoryFeed`.
 
 **Done when:** `uv run pytest` passes.
 
@@ -199,14 +199,15 @@ async def test_unknown_line_lists_lines():
 
 **Files:**
 - Create: `src/commuter_mcp/services/line_status.py`, `services/train_location.py`
-- Test: `tests/services/test_line_status.py`, `tests/services/test_train_location.py`
+- Modify: `src/commuter_mcp/domain/model.py`, `src/commuter_mcp/adapters/protobuf_feed.py`
+- Test: `tests/services/test_line_status.py`, `tests/services/test_train_location.py`, `tests/adapters/test_protobuf_feed.py`
 
 **Interfaces:**
 - Consumes: `normalize_train_number(text) -> str` and `resolve_line(schedule, text) -> Line` from `services/departures.py`.
 - Produces:
 
 ```python
-LineStatusService(schedule, feed)
+LineStatusService(schedule, feed, clock)
     async def line_status(self, line: str) -> ToolResult
         # data: {"line": Line, "alerts": [{"header": str, "description": str, "url": str | None}, ...]}
 TrainLocationService(schedule, feed, clock)
@@ -216,30 +217,32 @@ TrainLocationService(schedule, feed, clock)
 ```
 
 - `line_status`: alerts whose `line_ids` contain the line. No alerts gives an empty list and the notice `No alerts are posted for this line.` It never says the line is running normally. Sources: the alerts stamp only. `Unavailable` from the feed passes through.
+- `Alert` gains a last field `active_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()`, each pair a start and an end, timezone-aware, `None` for an open side. `decode_alerts` fills it from `active_period`, with a `start` or `end` of zero as `None`.
+- `line_status` leaves out an alert that is not in effect at `clock.now()`. An alert with no periods is always in effect; otherwise it is in effect when any period has `start <= now < end`, an open side always matching.
 - `train_location`: positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. None: `NotFound("No train <n> in the schedule.")` if `lines_for_train` is empty for today, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
 
-- [ ] **Step 1: Write the failing tests.** Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, a `InMemoryFeed` with those positions, and a `FixedClock()`.
+- [ ] **Step 1: Write the failing tests.** Also add `test_line_status_leaves_out_an_ended_alert`, `test_line_status_leaves_out_an_alert_not_yet_started` and `test_alert_with_no_periods_is_always_listed` to the line status tests, and `test_alert_active_periods_are_read` to the decoder's test file. Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, an `InMemoryFeed` with those positions, and a `FixedClock()`.
 
 ```python
 async def test_line_status_filters_by_line_and_accepts_name():
     feed = InMemoryFeed(alerts=(Alert("1", ("RED",), (), "Track work", "Expect delays.", None),
                             Alert("2", ("BLUE",), (), "Elevator out", "At Harbor Point.", "https://x")))
-    r = await LineStatusService(sample_schedule(), feed).line_status("red line")
+    r = await LineStatusService(sample_schedule(), feed, FixedClock()).line_status("red line")
     assert r.data["line"].id == "RED"
     assert r.data["alerts"] == [{"header": "Track work", "description": "Expect delays.", "url": None}]
     assert [s.name for s in r.sources] == ["alerts"]
 
 async def test_line_status_no_alerts_gives_notice_not_a_claim():
-    r = await LineStatusService(sample_schedule(), InMemoryFeed()).line_status("BLUE")
+    r = await LineStatusService(sample_schedule(), InMemoryFeed(), FixedClock()).line_status("BLUE")
     assert r.data["alerts"] == [] and r.notices == ("No alerts are posted for this line.",)
 
 @pytest.mark.parametrize("line", ["green", "", "  "])
 async def test_line_status_unknown_or_blank_line(line):
-    with pytest.raises(NotFound): await LineStatusService(sample_schedule(), InMemoryFeed()).line_status(line)
+    with pytest.raises(NotFound): await LineStatusService(sample_schedule(), InMemoryFeed(), FixedClock()).line_status(line)
 
 async def test_line_status_feed_down_is_unavailable():
     feed = InMemoryFeed(); feed.fail = True
-    with pytest.raises(Unavailable): await LineStatusService(sample_schedule(), feed).line_status("RED")
+    with pytest.raises(Unavailable): await LineStatusService(sample_schedule(), feed, FixedClock()).line_status("RED")
 
 async def test_location_reports_position_with_live_label():
     r = await loc(positions=(pos("RED", "101", 41.9, -87.7),)).train_location("101")

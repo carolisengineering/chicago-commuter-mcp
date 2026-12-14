@@ -81,7 +81,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 **The cache is a wrapper around the feed**
 
 - `CachingRealtimeFeed` implements the `RealtimeFeed` port and holds another `RealtimeFeed` (the upstream client) plus the `Clock`.
-- All cache behavior lives in this one class: expiry, the per-feed refresh lock, the last good entry and its maximum age, and not retrying after a failure (see Caching and schedule pipeline).
+- All cache behavior lives in this one class: expiry, the shared per-feed refresh task and its deadline, the last good entry and its maximum age, and not retrying after a failure (see Caching and schedule pipeline).
 - The composition root wraps the upstream client in it. Services receive a `RealtimeFeed` and cannot tell whether it is cached, and the upstream client knows nothing about caching.
 
 **Collaborators**
@@ -90,7 +90,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | --- | --- |
 | Station lookup | `ScheduleRepository` |
 | Departures | `ScheduleRepository`, `RealtimeFeed`, `Clock`, station lookup |
-| Line status | `ScheduleRepository`, `RealtimeFeed` |
+| Line status | `ScheduleRepository`, `RealtimeFeed`, `Clock` |
 | Train location | `ScheduleRepository`, `RealtimeFeed` |
 
 - **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once. It tries, in order: an exact station code, name or configured alias; the start of each word; the same letters with different spacing; then fuzzy matching, which must score 0.75 or more to count as a match. Station aliases come from config, because they are specific to the agency.
@@ -145,7 +145,8 @@ Tool handlers never build the envelope or set annotations themselves, so a new t
 - **Polling limit:** realtime data upstream updates every 30 seconds, so an instance never fetches a realtime feed more often than that. The time-to-live is one config value (see Secrets and config).
 - **API version: the newer one** (decided December 11, 2026). The credential issued is a single token, which matches the newer API: protobuf only, sent as a Bearer token. The older API (JSON or protobuf, key plus secret with basic auth) is not used. Confirmed the same day with a live fetch: all three realtime feeds returned GTFS-realtime 2.0 protobuf with the token, and the static zip and "published" file downloaded with no auth.
 - **One adapter.** A single `RealtimeFeed` adapter fetches protobuf with the Bearer token. If the API ever changes, the port keeps the change inside that one module.
-- **Decoder:** `gtfs-realtime-bindings` (PyPI).
+- **Decoder:** `gtfs-realtime-bindings` (PyPI). Alert text prefers an English translation. Deleted entities are ignored.
+- **Response size:** a realtime response body is capped at 10 MB. The client asks for it uncompressed (`Accept-Encoding: identity`) and reads it exactly as sent, so the cap counts the bytes that arrive and a small compressed body can never expand past it. A body compressed anyway does not decode, and the feed is treated as unreadable.
 - **Joining realtime to the schedule:** match on line, train number and service day, not on the raw trip ID. A trip ID such as `BNSF_BN1260_V2_B` has four parts: line, a letter prefix plus the train number, a version, and a letter for the calendar period. The version and period parts change over time, so raw IDs can stop matching between the agency publishing a new schedule and the pipeline deploying it. In the schedule checked on December 11, 2026, line plus train number plus service identified exactly one trip in all 3,852 cases.
 
 What the live feeds showed on December 11, 2026 (one evening's sample):
@@ -168,12 +169,14 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 
 - Implemented by `CachingRealtimeFeed` (see Internal design).
 - In memory, per instance, one entry per feed, expiring after the realtime time-to-live.
-- **One refresh at a time.** A per-feed lock guards the refresh, so concurrent requests that arrive at expiry share a single upstream fetch instead of each making one.
+- **One refresh at a time.** Each feed has one shared refresh task. Concurrent requests that arrive at expiry join it instead of each making an upstream fetch. Callers wait through a shield, so a canceled caller does not stop the fetch, and the other riders still get the live data it fetches.
 - Each instance has its own cache. A fresh instance fetches again, which is fine: users still never reach the upstream feeds directly.
 - Store the feed's own timestamp with each cached entry. It becomes that feed's `SourceStamp`.
-- **Upstream timeout:** each fetch has a short timeout (default 5 seconds), so a hung upstream cannot hold the lock while requests queue behind it.
+- **Upstream timeout:** the refresh has a total deadline (default 5 seconds), in addition to the client's per-phase timeout, so a hung upstream cannot hold the refresh while requests queue behind it. A refresh that misses the deadline counts as a failed one.
 - **Failures are cached too.** After a failed refresh, the instance does not try that feed again until one time-to-live has passed. Without this, every request during an outage would retry upstream and break the polling limit.
 - **Last good entry:** keep it after it expires, for use when a refresh fails, but only up to a maximum age (default 5 minutes). Past that it is dropped, so old predictions are never served as `live` (see Failure behavior).
+- **Stamp age check:** a snapshot whose own timestamp is at least the maximum age old is never served, even when it was just fetched.
+- **Known limit:** an instance clock more than the maximum age ahead of the feed's clock would refuse live data. There is no allowance for this, because one would weaken the age check.
 
 **Static schedule pipeline**
 
@@ -230,6 +233,7 @@ Data-handling rules:
 | Today is outside the schedule's calendar range | Schedule tools return an `unavailable` error. The schedule has expired and its times cannot be trusted |
 | Unknown station, line or train number | `not_found` error that names the input and, where possible, lists close matches in `candidates` |
 | Ambiguous station name | `ambiguous` error with the matching stations in `candidates` (see Tools) |
+| A realtime feed has entities that cannot be read | Skip them and use the rest. If none of that feed's entities can be read, treat the feed as unavailable |
 | Schedule data missing, unreadable or of an unknown schema version | The server fails to start. Cloud Run keeps serving the previous revision |
 
 - **Errors are domain types.** Services raise `NotFound`, `Ambiguous` or `Unavailable`, all subclasses of `DomainError` (see Internal design). The registration wrapper turns them into the envelope's `error` field in one place.
