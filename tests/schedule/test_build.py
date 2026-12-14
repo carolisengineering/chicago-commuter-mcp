@@ -1,6 +1,7 @@
 import dataclasses
 import sqlite3
 import zipfile
+from contextlib import closing
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,11 @@ from tests.conftest import write_gtfs_zip
 from tests.doubles import PUBLISHED
 
 
+def _rows(path, sql: str) -> list[tuple]:
+    with closing(sqlite3.connect(path)) as con:
+        return con.execute(sql).fetchall()
+
+
 def test_parse_published():
     assert parse_published("12/10/26 02:20:03 AM America/Chicago\n") == datetime(
         2026, 12, 10, 2, 20, 3, tzinfo=ZoneInfo("America/Chicago")
@@ -32,13 +38,10 @@ def test_build_summary(gtfs_zip, tmp_path):
 
 
 def test_build_strips_padded_fields_and_marks_last_stop(schedule_db):
-    rows = (
-        sqlite3.connect(schedule_db)
-        .execute(
-            "SELECT station_id, train_number, direction, terminates FROM departures "
-            "WHERE trip_id='RED_RD100_V1_A' ORDER BY stop_sequence"
-        )
-        .fetchall()
+    rows = _rows(
+        schedule_db,
+        "SELECT station_id, train_number, direction, terminates FROM departures "
+        "WHERE trip_id='RED_RD100_V1_A' ORDER BY stop_sequence",
     )
     assert rows == [
         ("NORTHFIELD", "100", "inbound", 0),
@@ -48,7 +51,7 @@ def test_build_strips_padded_fields_and_marks_last_stop(schedule_db):
 
 
 def test_meta_records_version_and_published(schedule_db):
-    meta = dict(sqlite3.connect(schedule_db).execute("SELECT key, value FROM meta"))
+    meta = dict(_rows(schedule_db, "SELECT key, value FROM meta"))
     assert meta["schema_version"] == "1"
     assert meta["published_at"].startswith("2027-03-09T02:20:03")
 
@@ -81,7 +84,7 @@ def test_check_schedule_accepts_good_build():
 
 
 def _departures(path):
-    return sqlite3.connect(path).execute("SELECT COUNT(*) FROM departures").fetchone()[0]
+    return _rows(path, "SELECT COUNT(*) FROM departures")[0][0]
 
 
 def test_untimed_stop_is_left_out(tmp_path):
@@ -108,9 +111,7 @@ def test_quoted_field_with_comma_after_padding(tmp_path):
     )
     out = tmp_path / "s.db"
     build_schedule(zip_path, PUBLISHED, out)
-    rows = sqlite3.connect(out).execute(
-        "SELECT DISTINCT headsign, direction FROM departures WHERE trip_id='RED_RD100_V1_A'"
-    ).fetchall()
+    rows = _rows(out, "SELECT DISTINCT headsign, direction FROM departures WHERE trip_id='RED_RD100_V1_A'")
     assert rows == [("Central Terminal, Main Hall", "inbound")]
 
 
@@ -194,9 +195,9 @@ def test_stop_time_at_an_unknown_stop_is_counted_and_does_not_end_the_trip(tmp_p
     out = tmp_path / "s.db"
     s = build_schedule(zip_path, PUBLISHED, out)
     assert (s.departures, s.skipped_stop_times) == (20, 1)
-    rows = sqlite3.connect(out).execute(
-        "SELECT station_id, terminates FROM departures WHERE trip_id='RED_RD101_V1_A' ORDER BY stop_sequence"
-    ).fetchall()
+    rows = _rows(
+        out, "SELECT station_id, terminates FROM departures WHERE trip_id='RED_RD101_V1_A' ORDER BY stop_sequence"
+    )
     assert rows == [("CENTRAL", 0), ("NORTHGATE", 1)]
 
 

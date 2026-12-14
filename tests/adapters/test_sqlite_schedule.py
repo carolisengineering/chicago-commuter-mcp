@@ -1,8 +1,10 @@
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime
 
 import pytest
 
+from commuter_mcp.adapters import sqlite_schedule
 from commuter_mcp.adapters.sqlite_schedule import ScheduleUnreadable, SqliteScheduleRepository
 from commuter_mcp.domain.model import SourceStamp, Station, TimeReading
 from commuter_mcp.domain.service_day import ServiceDay
@@ -11,7 +13,9 @@ from tests.doubles import NOW, TZ, sample_schedule
 
 @pytest.fixture
 def repo(schedule_db):
-    return SqliteScheduleRepository(schedule_db, TZ)
+    repo = SqliteScheduleRepository(schedule_db, TZ)
+    yield repo
+    repo.close()
 
 
 def test_matches_in_memory_schedule_for_every_station_and_day(repo):
@@ -32,7 +36,8 @@ def test_same_time_departures_are_ordered_by_line_then_train_number(schedule_db)
         )
     con.commit()
     con.close()
-    got = SqliteScheduleRepository(schedule_db, TZ).departures("CENTRAL", ServiceDay(NOW.date(), TZ))
+    with closing(SqliteScheduleRepository(schedule_db, TZ)) as repo:
+        got = repo.departures("CENTRAL", ServiceDay(NOW.date(), TZ))
     assert [(d.line_id, d.train_number) for d in got][:3] == [("BLUE", "8"), ("BLUE", "9"), ("RED", "7")]
 
 
@@ -83,6 +88,52 @@ def test_refuses_a_file_that_is_not_sqlite(tmp_path):
 def test_file_is_opened_read_only(schedule_db, repo):
     with pytest.raises(sqlite3.OperationalError):
         repo._con.execute("DELETE FROM stations")
+
+
+def test_close_closes_the_connection(schedule_db):
+    repo = SqliteScheduleRepository(schedule_db, TZ)
+    repo.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        repo._con.execute("SELECT 1")
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every connection the repository opens, so a test can check each one was closed."""
+    connections = []
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        connections.append(real_connect(*args, **kwargs))
+        return connections[-1]
+
+    monkeypatch.setattr(sqlite_schedule.sqlite3, "connect", connect)
+    return connections
+
+
+def _is_closed(con: sqlite3.Connection) -> bool:
+    try:
+        con.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+@pytest.fixture
+def unknown_version_db(schedule_db):
+    with closing(sqlite3.connect(schedule_db)) as con:
+        con.execute("UPDATE meta SET value='999' WHERE key='schema_version'")
+        con.commit()
+    return schedule_db
+
+
+def test_refused_file_leaves_no_connection_open(unknown_version_db, tmp_path, opened):
+    junk = tmp_path / "junk.db"
+    junk.write_text("this is not a database, it only has the right name\n" * 50)
+    for path in (junk, unknown_version_db):
+        with pytest.raises(ScheduleUnreadable):
+            SqliteScheduleRepository(path, TZ)
+    assert len(opened) == 2 and all(_is_closed(con) for con in opened)
 
 
 def test_refuses_a_file_with_a_damaged_page_it_would_not_read_at_startup(schedule_db):

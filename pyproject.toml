@@ -26,5 +26,7 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# Any warning fails the run, so a leaked resource cannot hide.
+filterwarnings = ["error"]
 testpaths = ["tests"]
 pythonpath = ["."]
