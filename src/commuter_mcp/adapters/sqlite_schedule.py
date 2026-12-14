@@ -22,6 +22,21 @@ class SqliteScheduleRepository:
         try:
             # Read-only, and shared across threads: nothing here ever writes.
             self._con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+        except sqlite3.Error as error:
+            raise ScheduleUnreadable(f"Cannot read the schedule file at {path}: {error}") from error
+        try:
+            self._load(path, tz)
+        except BaseException:
+            self._con.close()
+            raise
+
+    def close(self) -> None:
+        """Close the schedule file. The repository cannot be used afterward."""
+        self._con.close()
+
+    def _load(self, path: Path, tz: ZoneInfo) -> None:
+        """Check the file and read what is kept in memory. Raises ScheduleUnreadable."""
+        try:
             # Reads every page once, so damage surfaces here and not on some later request.
             damage = [row[0] for row in self._con.execute("PRAGMA quick_check(1)")]
             if damage != ["ok"]:
