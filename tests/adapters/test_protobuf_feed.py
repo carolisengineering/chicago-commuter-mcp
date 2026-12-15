@@ -170,6 +170,29 @@ def test_alert_fields():
     assert snap.stamp == SourceStamp("alerts", datetime.fromtimestamp(1_804_000_000, TZ))
 
 
+def test_alert_active_periods_are_read():
+    m = message()
+    a = m.entity.add(id="A1").alert
+    a.active_period.add(start=1_804_000_000, end=1_804_003_600)
+    a.active_period.add(start=1_804_010_000)
+    a.active_period.add(end=1_804_020_000)
+    a.active_period.add()
+    periods = decode_alerts(m.SerializeToString(), TZ).items[0].active_periods
+    at = lambda s: datetime.fromtimestamp(s, TZ)
+    assert periods == (
+        (at(1_804_000_000), at(1_804_003_600)),
+        (at(1_804_010_000), None),
+        (None, at(1_804_020_000)),
+        (None, None),
+    )
+
+
+def test_alert_without_periods_has_none():
+    m = message()
+    m.entity.add(id="A1").alert.header_text.translation.add(text="x", language="en")
+    assert decode_alerts(m.SerializeToString(), TZ).items[0].active_periods == ()
+
+
 def test_alert_url_is_read_when_present():
     m = message()
     a = m.entity.add(id="A1").alert

@@ -171,6 +171,9 @@ def _alert(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> Alert |
         header=_first_text(a.header_text) or "",
         description=_first_text(a.description_text) or "",
         url=_first_text(a.url),
+        active_periods=tuple(
+            (_at(p.start, tz) if p.start else None, _at(p.end, tz) if p.end else None) for p in a.active_period
+        ),
     )
 
 

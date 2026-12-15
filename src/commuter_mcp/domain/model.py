@@ -117,6 +117,8 @@ class Alert:
     header: str
     description: str
     url: str | None
+    # Each pair is (start, end); None is an open side. Empty means no period was given.
+    active_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

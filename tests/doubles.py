@@ -246,3 +246,15 @@ def svc(feed: InMemoryFeed | None = None, clock: FixedClock | None = None):
 
     schedule = sample_schedule()
     return DeparturesService(schedule, feed or InMemoryFeed(), clock or FixedClock(), StationLookup(schedule))
+
+
+def pos(line: str, number: str, latitude: float, longitude: float) -> VehiclePosition:
+    """A vehicle position for today, reported at NOW."""
+    return VehiclePosition(line, number, NOW.date(), latitude, longitude, None, NOW)
+
+
+def loc(positions: Sequence[VehiclePosition] = ()):
+    """A TrainLocationService over the sample schedule, with these positions and the fixed clock."""
+    from commuter_mcp.services.train_location import TrainLocationService
+
+    return TrainLocationService(sample_schedule(), InMemoryFeed(positions=positions), FixedClock())
