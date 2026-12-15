@@ -117,6 +117,14 @@ class Alert:
     header: str
     description: str
     url: str | None
+    # Each pair is (start, end); None is an open side. Empty means no period was given.
+    active_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()
+
+    def __post_init__(self) -> None:
+        for period in self.active_periods:
+            for moment in period:
+                if moment is not None:
+                    _require_aware(moment, "Alert.active_periods")
 
 
 @dataclass(frozen=True, slots=True)

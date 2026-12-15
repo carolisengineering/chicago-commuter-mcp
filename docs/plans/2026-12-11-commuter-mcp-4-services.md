@@ -50,9 +50,9 @@ DeparturesService(schedule, feed, clock, stations: StationLookup)
   3. Load scheduled departures for `ServiceDay.around(clock.now())`.
   4. Fetch trip updates. On `Unavailable`: keep scheduled times, sources are the schedule only, add the notice `Live data is unavailable; times are scheduled.`
   5. Match each update to a departure on `(line_id, train_number, service_date)`. Canceled trip: `status="canceled"`, no live time. Stop update for this station: `skipped` gives `status="skipped"`; `no_data` or no update gives no live time; otherwise `live = TimeReading(departure or arrival, "live")`. An update that matches nothing is ignored.
-  6. Skew: when the feed has five or more trips and fewer than half are found by `schedule.lines_for_train` on their service date, add the notice `The schedule may have changed; some trains may be missing.`
+  6. Skew: when the feed has five or more trips and fewer than half are found on their own line by `schedule.lines_for_train` on their service date, add the notice `The schedule may have changed; some trains may be missing.`
   7. `next_trains` only: drop `terminates` departures; filter by `direction`; keep those with `effective_time` at or after the start time; sort by `effective_time`; take `limit`.
-  8. Start time is `clock.now()`, or today's date at `after` (`HH:MM`) in the agency zone.
+  8. Start time is `clock.now()`, or today's date at `after` (`HH:MM`) in the agency zone. When that moment is more than 1 hour before `clock.now()`, use tomorrow's date at `after` instead.
   9. No departures left: empty list plus the notice `No departures found.`
 - Sources: the schedule stamp, plus the trip updates stamp when the feed answered.
 
@@ -143,7 +143,7 @@ async def test_unknown_station_passes_through():
   3. Normalize `line` by matching a line ID or name without regard to case. No match: `NotFound`, with all line IDs as candidates.
   4. From `_merged`, keep departures at this station with this number (and line, if given). Terminating trains are kept.
   5. More than one line among them: `Ambiguous`, candidates are the line IDs, sorted.
-  6. None: if `lines_for_train` finds the number today, `NotFound("Train <n> does not stop at <station name>.")`; otherwise `NotFound("No train <n> in the schedule.")`.
+  6. None: if `lines_for_train` finds nothing today, `NotFound("No train <n> runs today.")`. If `line` was given and the number runs today but not on it, `NotFound("Train <n> does not run on the <line name> today.")` with the lines it does run on as candidates, sorted. Otherwise `NotFound("Train <n> does not stop at <station name>.")`.
   7. Choose the run: the earliest whose `effective_time` is no more than 30 minutes before `clock.now()`. If there is none, the latest.
 
 - [ ] **Step 1: Write the failing tests**
@@ -219,7 +219,7 @@ TrainLocationService(schedule, feed, clock)
 - `line_status`: alerts whose `line_ids` contain the line. No alerts gives an empty list and the notice `No alerts are posted for this line.` It never says the line is running normally. Sources: the alerts stamp only. `Unavailable` from the feed passes through.
 - `Alert` gains a last field `active_periods: tuple[tuple[datetime | None, datetime | None], ...] = ()`, each pair a start and an end, timezone-aware, `None` for an open side. `decode_alerts` fills it from `active_period`, with a `start` or `end` of zero as `None`.
 - `line_status` leaves out an alert that is not in effect at `clock.now()`. An alert with no periods is always in effect; otherwise it is in effect when any period has `start <= now < end`, an open side always matching.
-- `train_location`: positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. None: `NotFound("No train <n> in the schedule.")` if `lines_for_train` is empty for today, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
+- `train_location`: with no `line`, if `lines_for_train` finds more than one line today, `Ambiguous` with those line IDs, sorted, before fetching positions. Then positions with this train number (and line, if given). More than one line: `Ambiguous` with line IDs. A matching position is reported even for a number the schedule does not know; its line comes from the schedule's lines, or `Line(id, id)` for a line the schedule does not know. None: the same `No train <n> runs today.` and `does not run on the <line name> today` errors as `train_status`, otherwise `NotFound("Train <n> is not reporting a position.")`. Sources: the vehicle positions stamp only.
 
 - [ ] **Step 1: Write the failing tests.** Also add `test_line_status_leaves_out_an_ended_alert`, `test_line_status_leaves_out_an_alert_not_yet_started` and `test_alert_with_no_periods_is_always_listed` to the line status tests, and `test_alert_active_periods_are_read` to the decoder's test file. Add to `tests/doubles.py`: `pos(line, number, latitude, longitude)`, a `VehiclePosition` for today reported at `NOW`; and `loc(positions=())`, a `TrainLocationService` over `sample_schedule()`, an `InMemoryFeed` with those positions, and a `FixedClock()`.
 

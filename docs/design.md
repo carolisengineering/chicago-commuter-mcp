@@ -91,7 +91,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | Station lookup | `ScheduleRepository` |
 | Departures | `ScheduleRepository`, `RealtimeFeed`, `Clock`, station lookup |
 | Line status | `ScheduleRepository`, `RealtimeFeed`, `Clock` |
-| Train location | `ScheduleRepository`, `RealtimeFeed` |
+| Train location | `ScheduleRepository`, `RealtimeFeed`, `Clock` |
 
 - **Station lookup is a shared collaborator.** Services that take a station name or code resolve it through the station lookup service, which is passed to them. The `find_station` tool calls the same service directly. Name matching exists once. It tries, in order: an exact station code, name or configured alias; the start of each word; the same letters with different spacing; then fuzzy matching, which must score 0.75 or more to count as a match. Station aliases come from config, because they are specific to the agency.
 
@@ -130,7 +130,7 @@ Tool handlers never build the envelope or set annotations themselves, so a new t
 - **One time zone inside.** Every time in the domain is a timezone-aware datetime in the agency's time zone (from config; `America/Chicago`). The feed adapter converts on the way in: the protobuf feed's POSIX timestamps become this type.
 - **Service days.** GTFS stop times can run past `24:00:00`, and a trip after midnight belongs to the previous service day. `ServiceDay` owns this rule, including which service days are in progress at a given moment. Which services run on a service day, including the `calendar_dates` exceptions (added and removed service), is `ServiceCalendar`'s job.
 - **Daylight saving changes.** GTFS times count from "noon minus 12 hours" on the service day. `ServiceDay` converts them to real datetimes, so the two days a year with a clock change are handled in one place.
-- **Rider-supplied times** are not accepted as free text. The one time input, `after` on `next_trains`, is a strict 24-hour `HH:MM` in the agency's time zone, so "5:40" cannot be read as the wrong half of the day.
+- **Rider-supplied times** are not accepted as free text. The one time input, `after` on `next_trains`, is a strict 24-hour `HH:MM` in the agency's time zone, so "5:40" cannot be read as the wrong half of the day. `after` means today, unless that moment is more than 1 hour ago; then it means tomorrow. An evening rider asking for "06:00" means tomorrow morning, while a time that has only just passed still means today.
 
 ## 5. Data sources
 
@@ -158,7 +158,7 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 | Realtime trips have no `direction_id` | Direction comes from the schedule, where `1` is inbound and `0` is outbound |
 | Some stop updates are marked `NO_DATA` | Treat those stops as having no live time (see Failure behavior) |
 | Stop updates in the sample carried arrival times only | A live departure time may be missing; fall back to the live arrival time |
-| Alerts are per line, with cause and effect both "unknown" | `line_status` reports the alert's header and description text. It cannot classify alerts by effect |
+| Alerts are per line, with cause and effect both "unknown" | `line_status` reports the alert's header and description text. It cannot classify alerts by effect. It lists only alerts in effect now; an alert with no active periods is always in effect |
 | Feed header timestamps were 29 to 44 seconds old | Matches the 30-second upstream update |
 | No trip was marked canceled in the sample | How cancellations appear is still unseen (see Open decisions) |
 - **Agency-specific parsing lives in the adapter.** Trip ID formats and station code conventions are upstream details. They are handled in one adapter module, and the rest of the code sees only train numbers and `Station`.
@@ -207,7 +207,7 @@ These are the starting tools. Parameters are proposals.
 
 - **`train_status` reports, it does not judge.** It returns a train's scheduled and live time at a station. The server does not know where the rider is, so it does not say whether they will make the train. This also keeps the tool clear of the "no accuracy claims" rule.
 - **No either/or parameters.** `train_status` takes a train number. A rider who knows only a departure time gets the train number from `next_trains` with `after`, which returns it with every departure.
-- **Train numbers repeat across lines.** In the schedule checked on December 11, 2026, 161 of 770 train numbers appear on more than one line (for example, 100 on two lines). A train is identified by line plus number. `train_status` usually gets the line from `station`. When the number alone is not enough, the tool returns an `ambiguous` error listing the lines, and the caller repeats the call with `line`. Every departure in `next_trains` results includes its line.
+- **Train numbers repeat across lines.** In the schedule checked on December 11, 2026, 161 of 770 train numbers appear on more than one line (for example, 100 on two lines). A train is identified by line plus number. `train_status` usually gets the line from `station`. When the number alone is not enough, the tool returns an `ambiguous` error listing the lines, and the caller repeats the call with `line`. `train_location` has no station, so it asks for `line` whenever the number runs on more than one line today. Every departure in `next_trains` results includes its line.
 - **Which run:** a train number on a line runs once per service day. `train_status` reports the run in progress, or the next one if none is in progress, and states its service date in the result.
 - **Canceled and skipped trains are shown, not hidden.** A departure the realtime feed marks canceled, or a stop it marks skipped, appears in results with that status.
 - **Direction:** every departure is labeled inbound or outbound. Without `to_station` or `direction`, `next_trains` returns both directions.
