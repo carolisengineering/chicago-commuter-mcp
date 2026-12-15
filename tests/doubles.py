@@ -20,6 +20,7 @@ from commuter_mcp.domain.model import (
     Line,
     SourceStamp,
     Station,
+    StopUpdate,
     TimeReading,
     TripUpdate,
     VehiclePosition,
@@ -210,3 +211,38 @@ def dep(
         scheduled=TimeReading(ServiceDay(day, TZ).at(f"{hhmm}:00"), "scheduled"),
         terminates=terminates,
     )
+
+
+def update(
+    line: str,
+    number: str,
+    stop_id: str,
+    minutes_late: int,
+    *,
+    canceled: bool = False,
+    skipped: bool = False,
+    no_data: bool = False,
+) -> TripUpdate:
+    """A trip update for today. Its time at `stop_id` is the sample schedule's time plus `minutes_late`.
+
+    A train the sample schedule does not run at that stop today uses NOW as its base time.
+    """
+    day = ServiceDay(NOW.date(), TZ)
+    scheduled = [
+        d.scheduled.time
+        for d in sample_schedule().departures(stop_id, day)
+        if (d.line_id, d.train_number) == (line, number)
+    ]
+    live = (scheduled[0] if scheduled else NOW) + timedelta(minutes=minutes_late)
+    times = (None, None) if skipped or no_data else (live, live)
+    stop = StopUpdate(stop_id, times[0], times[1], skipped=skipped, no_data=no_data)
+    return TripUpdate(line, number, NOW.date(), canceled, (stop,))
+
+
+def svc(feed: InMemoryFeed | None = None, clock: FixedClock | None = None):
+    """A DeparturesService over the sample schedule, with an empty feed and the fixed clock by default."""
+    from commuter_mcp.services.departures import DeparturesService
+    from commuter_mcp.services.station_lookup import StationLookup
+
+    schedule = sample_schedule()
+    return DeparturesService(schedule, feed or InMemoryFeed(), clock or FixedClock(), StationLookup(schedule))
