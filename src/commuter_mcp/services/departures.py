@@ -2,13 +2,14 @@
 
 import re
 from dataclasses import replace
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from commuter_mcp.domain.errors import Unavailable
+from commuter_mcp.domain.errors import Ambiguous, NotFound, Unavailable
 from commuter_mcp.domain.model import (
     Departure,
     Direction,
+    Line,
     SourceStamp,
     Station,
     TimeReading,
@@ -23,7 +24,26 @@ LIVE_UNAVAILABLE = "Live data is unavailable; times are scheduled."
 SCHEDULE_MAY_HAVE_CHANGED = "The schedule may have changed; some trains may be missing."
 NO_DEPARTURES = "No departures found."
 SKEW_MIN_TRIPS = 5  # fewer trips say too little about whether the schedule matches the feed
+RECENT_RUN_WINDOW = timedelta(minutes=30)  # a train that left this recently is still the one being asked about
 _HH_MM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+
+
+def normalize_train_number(text: str) -> str:
+    """Strip whitespace and one leading '#'; a blank result raises NotFound."""
+    number = text.strip().removeprefix("#").strip()
+    if not number:
+        raise NotFound("No train number given.")
+    return number
+
+
+def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
+    """Match a line ID or name without regard to case; no match raises NotFound listing the line IDs."""
+    wanted = text.strip().casefold()
+    lines = schedule.lines()
+    for line in lines:
+        if wanted in (line.id.casefold(), line.name.casefold()):
+            return line
+    raise NotFound(f'No line matched "{text.strip()}".', [line.id for line in lines])
 
 
 class DeparturesService:
@@ -46,9 +66,7 @@ class DeparturesService:
         """The next trains leaving a station. `after` is a 24-hour HH:MM today; anything else raises ValueError."""
         now = self._clock.now()
         start = now if after is None else self._today_at(after, now)
-        if not self._schedule.calendar().covers(ServiceDay.around(now)[1].date):
-            raise Unavailable("The schedule has expired.")
-        origin = self._stations.resolve(station)
+        origin = self._open_station(station, now)
         destination = self._stations.resolve(to_station) if to_station is not None else None
         merged, sources, notices = await self._merged(origin, destination)
         upcoming = sorted(
@@ -64,6 +82,35 @@ class DeparturesService:
         if not upcoming:
             notices = (*notices, NO_DEPARTURES)
         return ToolResult(data={"station": origin, "departures": upcoming}, sources=sources, notices=notices)
+
+    async def train_status(self, train_number: str, station: str, line: str | None = None) -> ToolResult:
+        """One train at a station: its scheduled and live times. Picks the run nearest to now."""
+        now = self._clock.now()
+        stop = self._open_station(station, now)
+        number = normalize_train_number(train_number)
+        line_id = resolve_line(self._schedule, line).id if line is not None else None
+        merged, sources, notices = await self._merged(stop, None)
+        matches = [
+            d for d in merged if d.train_number == number and (line_id is None or d.line_id == line_id)
+        ]
+        if not matches:
+            today = ServiceDay.around(now)[1]
+            if self._schedule.lines_for_train(number, today):
+                raise NotFound(f"Train {number} does not stop at {stop.name}.")
+            raise NotFound(f"No train {number} in the schedule.")
+        line_ids = sorted({d.line_id for d in matches})
+        if len(line_ids) > 1:
+            raise Ambiguous(f"Train {number} runs on more than one line at {stop.name}.", line_ids)
+        matches.sort(key=lambda d: d.effective_time)
+        cutoff = now - RECENT_RUN_WINDOW
+        train = next((d for d in matches if d.effective_time >= cutoff), matches[-1])
+        return ToolResult(data={"station": stop, "train": train}, sources=sources, notices=notices)
+
+    def _open_station(self, station: str, now: datetime) -> Station:
+        """Resolve a station name, after checking the schedule has not expired."""
+        if not self._schedule.calendar().covers(ServiceDay.around(now)[1].date):
+            raise Unavailable("The schedule has expired.")
+        return self._stations.resolve(station)
 
     @staticmethod
     def _today_at(after: str, now: datetime) -> datetime:
