@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from commuter_mcp.domain.errors import Ambiguous, DomainError, NotFound, Unavailable
-from commuter_mcp.domain.model import Departure, Line, SourceStamp, StopUpdate, TimeReading, VehiclePosition
+from commuter_mcp.domain.model import Alert, Departure, Line, SourceStamp, StopUpdate, TimeReading, VehiclePosition
 from tests.doubles import NOW
 
 
@@ -67,3 +67,13 @@ def test_stop_update_rejects_naive_times():
 def test_vehicle_position_rejects_a_naive_report_time():
     with pytest.raises(ValueError):
         VehiclePosition("RED", "101", NOW.date(), 41.9, -87.6, None, NOW.replace(tzinfo=None))
+
+
+@pytest.mark.parametrize("period", [(NOW.replace(tzinfo=None), None), (None, NOW.replace(tzinfo=None)), (NOW, NOW.replace(tzinfo=None))])
+def test_alert_rejects_naive_active_period_times(period):
+    with pytest.raises(ValueError):
+        Alert("1", ("RED",), (), "Header", "Text.", None, (period,))
+
+
+def test_alert_accepts_aware_and_open_period_times():
+    assert Alert("1", ("RED",), (), "Header", "Text.", None, ((NOW, None), (None, NOW))).active_periods[0][0] == NOW

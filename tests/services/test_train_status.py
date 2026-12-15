@@ -58,3 +58,24 @@ async def test_unknown_line_lists_lines():
     with pytest.raises(NotFound) as e:
         await svc().train_status("101", "CENTRAL", line="green")
     assert set(e.value.candidates) == {"RED", "BLUE"}
+
+
+async def test_keeps_todays_run_exactly_30_minutes_after_it_left():
+    at_edge = FixedClock(datetime(2027, 3, 10, 18, 10, tzinfo=TZ))
+    assert (await svc(clock=at_edge).train_status("101", "CENTRAL")).data["train"].service_date == NOW.date()
+
+
+async def test_picks_tomorrows_run_31_minutes_after_todays_left():
+    past_edge = FixedClock(datetime(2027, 3, 10, 18, 11, tzinfo=TZ))
+    assert (await svc(clock=past_edge).train_status("101", "CENTRAL")).data["train"].service_date == date(2027, 3, 11)
+
+
+async def test_number_not_on_the_given_line_today_lists_its_lines():
+    with pytest.raises(NotFound, match="Train 102 does not run on the Red Line today.") as e:
+        await svc().train_status("102", "CENTRAL", line="RED")
+    assert e.value.candidates == ("BLUE",)
+
+
+async def test_weekend_train_on_a_weekday_does_not_run_today():
+    with pytest.raises(NotFound, match="No train 901 runs today."):
+        await svc().train_status("901", "CENTRAL")

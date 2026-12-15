@@ -90,3 +90,21 @@ async def test_expired_schedule_is_unavailable():
 async def test_unknown_station_passes_through():
     with pytest.raises(NotFound):
         await svc().next_trains("zzzzqq")
+
+
+async def test_after_long_past_today_means_tomorrow():
+    evening = FixedClock(datetime(2027, 3, 10, 22, 0, tzinfo=TZ))
+    first = (await svc(clock=evening).next_trains("CENTRAL", after="17:00")).data["departures"][0]
+    assert (first.line_id, first.train_number, first.service_date) == ("RED", "101", date(2027, 3, 11))
+    assert first.scheduled.time == datetime(2027, 3, 11, 17, 40, tzinfo=TZ)
+
+
+async def test_after_just_passed_still_means_today():
+    first = (await svc().next_trains("CENTRAL", after="17:00")).data["departures"][0]  # asked at 17:15
+    assert (first.line_id, first.train_number, first.service_date) == ("RED", "101", NOW.date())
+
+
+async def test_skew_notice_when_updates_name_a_number_on_the_wrong_line():
+    pairs = (("BLUE", "101"), ("BLUE", "103"), ("BLUE", "199"), ("RED", "102"), ("RED", "101"))
+    feed = InMemoryFeed(trip_updates=tuple(update(line, n, "CENTRAL", 0) for line, n in pairs))
+    assert "The schedule may have changed; some trains may be missing." in (await svc(feed).next_trains("CENTRAL")).notices

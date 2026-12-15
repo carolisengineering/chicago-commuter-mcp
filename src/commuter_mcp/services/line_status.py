@@ -4,15 +4,17 @@ from datetime import datetime
 
 from commuter_mcp.domain.model import Alert, ToolResult
 from commuter_mcp.ports import Clock, RealtimeFeed, ScheduleRepository
-from commuter_mcp.services.departures import resolve_line
+from commuter_mcp.services.departures import instant, resolve_line
 
 NO_ALERTS = "No alerts are posted for this line."
 
 
 def _in_effect(alert: Alert, now: datetime) -> bool:
     """True when the alert has no periods, or any period has started and not yet ended."""
+    at = instant(now)
     return not alert.active_periods or any(
-        (start is None or start <= now) and (end is None or now < end) for start, end in alert.active_periods
+        (start is None or instant(start) <= at) and (end is None or at < instant(end))
+        for start, end in alert.active_periods
     )
 
 
