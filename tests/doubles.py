@@ -258,3 +258,32 @@ def loc(positions: Sequence[VehiclePosition] = ()):
     from commuter_mcp.services.train_location import TrainLocationService
 
     return TrainLocationService(sample_schedule(), InMemoryFeed(positions=positions), FixedClock())
+
+
+def sample_feed() -> InMemoryFeed:
+    """A feed with RED 101 two minutes late at CENTRAL, its position, and one RED alert."""
+    return InMemoryFeed(
+        trip_updates=[update("RED", "101", "CENTRAL", 2)],
+        positions=[pos("RED", "101", 41.88, -87.64)],
+        alerts=[Alert("a1", ("RED",), (), "Red Line delays", "Expect short delays.", None)],
+    )
+
+
+def sample_services(feed: InMemoryFeed | None = None, clock: FixedClock | None = None):
+    """The four services over the sample schedule, with an empty feed and the fixed clock by default."""
+    from commuter_mcp.services.departures import DeparturesService
+    from commuter_mcp.services.line_status import LineStatusService
+    from commuter_mcp.services.station_lookup import StationLookup
+    from commuter_mcp.services.train_location import TrainLocationService
+    from commuter_mcp.tools.handlers import Services
+
+    schedule = sample_schedule()
+    feed = feed or InMemoryFeed()
+    clock = clock or FixedClock()
+    stations = StationLookup(schedule)
+    return Services(
+        stations=stations,
+        departures=DeparturesService(schedule, feed, clock, stations),
+        line_status=LineStatusService(schedule, feed, clock),
+        train_location=TrainLocationService(schedule, feed, clock),
+    )
