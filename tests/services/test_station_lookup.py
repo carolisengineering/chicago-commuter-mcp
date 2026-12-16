@@ -158,3 +158,11 @@ def test_spacing_differences_still_match():
     assert lookup.resolve("la salle").id == "LSS"
     assert lookup.resolve("o hare").id == "OH"
     assert StationLookup(sample_schedule()).resolve("northgate").id == "NORTHGATE"
+
+
+@pytest.mark.parametrize("query, error", [("zzzzqq", NotFound), ("central", Ambiguous)])
+def test_errors_list_the_schedule(query, error):
+    ambiguous = lookup_over(("A", "Central"), ("B", "Central"))
+    with pytest.raises(error) as e:
+        ambiguous.resolve(query)
+    assert [s.name for s in e.value.sources] == ["schedule"]

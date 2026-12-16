@@ -90,3 +90,49 @@ async def test_location_latest_report_is_by_instant_across_the_fall_back_hour():
     later = replace(pos("RED", "101", 2.0, 2.0), service_date=date(2027, 11, 7), reported_at=cst_0110)
     service = TrainLocationService(sample_schedule(), InMemoryFeed(positions=(early, later)), FixedClock(cst_0110))
     assert (await service.train_location("101")).data["latitude"] == 2.0
+
+
+def names(error):
+    return [s.name for s in error.value.sources]
+
+
+async def test_blank_train_number_lists_nothing():
+    with pytest.raises(NotFound) as e: await loc().train_location("  ")
+    assert e.value.sources == ()
+
+
+async def test_unknown_line_lists_the_schedule():
+    with pytest.raises(NotFound) as e: await loc().train_location("101", line="green")
+    assert names(e) == ["schedule"]
+
+
+async def test_two_lines_today_lists_the_schedule():
+    with pytest.raises(Ambiguous) as e: await loc().train_location("100")
+    assert names(e) == ["schedule"]
+
+
+async def test_not_reporting_lists_schedule_and_positions():
+    with pytest.raises(NotFound) as e: await loc().train_location("103")
+    assert names(e) == ["schedule", "vehicle_positions"]
+
+
+async def test_not_running_today_lists_schedule_and_positions():
+    with pytest.raises(NotFound, match="No train 901 runs today.") as e: await loc().train_location("901")
+    assert names(e) == ["schedule", "vehicle_positions"]
+
+
+async def test_not_on_the_line_lists_schedule_and_positions():
+    with pytest.raises(NotFound, match="does not run on") as e: await loc().train_location("102", line="RED")
+    assert names(e) == ["schedule", "vehicle_positions"]
+
+
+async def test_reporting_on_two_lines_lists_schedule_and_positions():
+    service = loc(positions=(pos("RED", "555", 1.0, 1.0), pos("BLUE", "555", 2.0, 2.0)))
+    with pytest.raises(Ambiguous) as e: await service.train_location("555")
+    assert names(e) == ["schedule", "vehicle_positions"]
+
+
+async def test_feed_down_lists_nothing():
+    feed = InMemoryFeed(); feed.fail = True
+    with pytest.raises(Unavailable) as e: await TrainLocationService(sample_schedule(), feed, FixedClock()).train_location("101")
+    assert e.value.sources == ()

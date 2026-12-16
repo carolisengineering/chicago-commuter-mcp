@@ -41,15 +41,18 @@ def instant(moment: datetime) -> datetime:
     return moment.astimezone(UTC)
 
 
-def require_runs_today(number: str, line: Line | None, running_on: Sequence[str]) -> None:
+def require_runs_today(
+    number: str, line: Line | None, running_on: Sequence[str], sources: Sequence[SourceStamp]
+) -> None:
     """Raise NotFound when the train runs on no line today, or not on `line` when one is given.
 
-    `running_on` is the IDs of the lines the train runs on today.
+    `running_on` is the IDs of the lines the train runs on today; `sources` are the stamps of
+    everything read so far, which the error carries.
     """
     if not running_on:
-        raise NotFound(f"No train {number} runs today.")
+        raise NotFound(f"No train {number} runs today.", sources=sources)
     if line is not None and line.id not in running_on:
-        raise NotFound(f"Train {number} does not run on the {line.name} today.", sorted(running_on))
+        raise NotFound(f"Train {number} does not run on the {line.name} today.", sorted(running_on), sources)
 
 
 def normalize_train_number(text: str) -> str:
@@ -67,7 +70,7 @@ def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
     for line in lines:
         if wanted in (line.id.casefold(), line.name.casefold()):
             return line
-    raise NotFound(f'No line matched "{text.strip()}".', [line.id for line in lines])
+    raise NotFound(f'No line matched "{text.strip()}".', [line.id for line in lines], [schedule.stamp()])
 
 
 class DeparturesService:
@@ -121,11 +124,13 @@ class DeparturesService:
             d for d in merged if d.train_number == number and (wanted is None or d.line_id == wanted.id)
         ]
         if not matches:
-            require_runs_today(number, wanted, self._schedule.lines_for_train(number, ServiceDay.around(now)[1]))
-            raise NotFound(f"Train {number} does not stop at {stop.name}.")
+            require_runs_today(
+                number, wanted, self._schedule.lines_for_train(number, ServiceDay.around(now)[1]), sources
+            )
+            raise NotFound(f"Train {number} does not stop at {stop.name}.", sources=sources)
         line_ids = sorted({d.line_id for d in matches})
         if len(line_ids) > 1:
-            raise Ambiguous(f"Train {number} runs on more than one line at {stop.name}.", line_ids)
+            raise Ambiguous(f"Train {number} runs on more than one line at {stop.name}.", line_ids, sources)
         matches.sort(key=lambda d: instant(d.effective_time))
         cutoff = instant(now) - RECENT_RUN_WINDOW
         train = next((d for d in matches if instant(d.effective_time) >= cutoff), matches[-1])
@@ -134,7 +139,7 @@ class DeparturesService:
     def _open_station(self, station: str, now: datetime) -> Station:
         """Resolve a station name, after checking the schedule has not expired."""
         if not self._schedule.calendar().covers(ServiceDay.around(now)[1].date):
-            raise Unavailable("The schedule has expired.")
+            raise Unavailable("The schedule has expired.", sources=[self._schedule.stamp()])
         return self._stations.resolve(station)
 
     @staticmethod

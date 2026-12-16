@@ -99,6 +99,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 
 - One base class, `DomainError`, with three subclasses: `NotFound`, `Ambiguous` and `Unavailable`. They map one-to-one to the envelope's error kinds.
 - `NotFound` and `Ambiguous` carry optional candidates.
+- Every domain error carries the stamps of the sources it read, in the order read and without duplicates; empty when it read none.
 - The registration wrapper catches `DomainError` only. Any other exception is a bug and is left to surface as one.
 
 **Key value objects**

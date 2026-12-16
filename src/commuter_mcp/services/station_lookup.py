@@ -83,7 +83,7 @@ class StationLookup:
         ranked = self._ranked(query)
         if not ranked or ranked[0][0] < MATCH_THRESHOLD:
             near = [(score, station) for score, station in ranked[:3] if score >= SUGGESTION_THRESHOLD]
-            raise NotFound(f'No station matched "{asked}".', candidates=_labels(near))
+            raise NotFound(f'No station matched "{asked}".', candidates=_labels(near), sources=(self._schedule.stamp(),))
         best_score, best = ranked[0]
         runner_up = ranked[1][0] if len(ranked) > 1 else 0.0
         # An exact match wins unless two stations share it; anything weaker needs a clear lead.
@@ -94,7 +94,7 @@ class StationLookup:
             for score, station in ranked
             if score >= MATCH_THRESHOLD or best_score - score < CLEAR_LEAD
         ]
-        raise Ambiguous(f'More than one station matched "{asked}".', candidates=_labels(close[:5]))
+        raise Ambiguous(f'More than one station matched "{asked}".', candidates=_labels(close[:5]), sources=(self._schedule.stamp(),))
 
     def search(self, query: str, limit: int = 5) -> ToolResult:
         stations = [station for score, station in self._ranked(query) if score >= MATCH_THRESHOLD][: max(limit, 0)]
