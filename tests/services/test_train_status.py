@@ -79,3 +79,51 @@ async def test_number_not_on_the_given_line_today_lists_its_lines():
 async def test_weekend_train_on_a_weekday_does_not_run_today():
     with pytest.raises(NotFound, match="No train 901 runs today."):
         await svc().train_status("901", "CENTRAL")
+
+
+def names(error):
+    return [s.name for s in error.value.sources]
+
+
+async def test_blank_train_number_lists_nothing():
+    with pytest.raises(NotFound) as e:
+        await svc().train_status("  ", "CENTRAL")
+    assert e.value.sources == ()
+
+
+async def test_unknown_line_lists_the_schedule():
+    with pytest.raises(NotFound) as e:
+        await svc().train_status("101", "CENTRAL", line="green")
+    assert names(e) == ["schedule"]
+
+
+async def test_does_not_stop_lists_what_merged_read():
+    with pytest.raises(NotFound) as e:
+        await svc().train_status("101", "Harbor Point")
+    assert names(e) == ["schedule", "trip_updates"]
+
+
+async def test_does_not_stop_with_feed_down_lists_the_schedule():
+    feed = InMemoryFeed()
+    feed.fail = True
+    with pytest.raises(NotFound) as e:
+        await svc(feed).train_status("101", "Harbor Point")
+    assert names(e) == ["schedule"]
+
+
+async def test_two_lines_at_a_station_lists_what_merged_read():
+    with pytest.raises(Ambiguous) as e:
+        await svc().train_status("100", "Central Terminal")
+    assert names(e) == ["schedule", "trip_updates"]
+
+
+async def test_train_not_running_lists_what_merged_read():
+    with pytest.raises(NotFound, match="No train 901 runs today.") as e:
+        await svc().train_status("901", "CENTRAL")
+    assert names(e) == ["schedule", "trip_updates"]
+
+
+async def test_train_not_on_the_line_lists_what_merged_read():
+    with pytest.raises(NotFound, match="does not run on") as e:
+        await svc().train_status("102", "CENTRAL", line="RED")
+    assert names(e) == ["schedule", "trip_updates"]

@@ -108,3 +108,21 @@ async def test_skew_notice_when_updates_name_a_number_on_the_wrong_line():
     pairs = (("BLUE", "101"), ("BLUE", "103"), ("BLUE", "199"), ("RED", "102"), ("RED", "101"))
     feed = InMemoryFeed(trip_updates=tuple(update(line, n, "CENTRAL", 0) for line, n in pairs))
     assert "The schedule may have changed; some trains may be missing." in (await svc(feed).next_trains("CENTRAL")).notices
+
+
+async def test_unknown_station_lists_the_schedule():
+    with pytest.raises(NotFound) as e:
+        await svc().next_trains("zzzzqq")
+    assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+async def test_unknown_destination_lists_the_schedule():
+    with pytest.raises(NotFound) as e:
+        await svc().next_trains("CENTRAL", to_station="zzzzqq")
+    assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+async def test_expired_schedule_lists_the_schedule():
+    with pytest.raises(Unavailable) as e:
+        await svc(clock=FixedClock(datetime(2028, 2, 1, 9, 0, tzinfo=TZ))).next_trains("CENTRAL")
+    assert [s.name for s in e.value.sources] == ["schedule"]

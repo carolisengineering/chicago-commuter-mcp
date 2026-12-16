@@ -24,17 +24,20 @@ class TrainLocationService:
         wanted = resolve_line(self._schedule, line) if line is not None else None
         running_on = self._schedule.lines_for_train(number, ServiceDay.around(self._clock.now())[1])
         if wanted is None and len(running_on) > 1:
-            raise Ambiguous(f"Train {number} runs on more than one line today.", sorted(running_on))
+            raise Ambiguous(
+                f"Train {number} runs on more than one line today.", sorted(running_on), [self._schedule.stamp()]
+            )
         snapshot = await self._feed.vehicle_positions()
+        read = tuple(dict.fromkeys((self._schedule.stamp(), snapshot.stamp)))
         matches = [
             p for p in snapshot.items if p.train_number == number and (wanted is None or p.line_id == wanted.id)
         ]
         if not matches:
-            require_runs_today(number, wanted, running_on)
-            raise NotFound(f"Train {number} is not reporting a position.")
+            require_runs_today(number, wanted, running_on, read)
+            raise NotFound(f"Train {number} is not reporting a position.", sources=read)
         line_ids = sorted({p.line_id for p in matches})
         if len(line_ids) > 1:
-            raise Ambiguous(f"Train {number} is reporting positions on more than one line.", line_ids)
+            raise Ambiguous(f"Train {number} is reporting positions on more than one line.", line_ids, read)
         position = max(matches, key=lambda p: instant(p.reported_at))
         known = {known_line.id: known_line for known_line in self._schedule.lines()}
         data = {

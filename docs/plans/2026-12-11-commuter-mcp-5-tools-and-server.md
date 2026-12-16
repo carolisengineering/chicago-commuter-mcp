@@ -18,7 +18,7 @@
 
 ## Review Focus
 
-- `limit` of zero, negative or very large. Expected: rejected below 1, capped at 20. Task 14.
+- `limit` of zero, negative or very large. Expected: rejected below 1 or above 20. Task 14.
 - An error that read a data source lists it in `sources`; an error that read nothing (a blank train number, a realtime feed with nothing usable) lists none. Tasks 20 and 13.
 
 ---
@@ -33,7 +33,7 @@ The spec says error results "include … the sources they read" (`docs/design.md
 
 **Interfaces:**
 - Produces: `DomainError(message: str, candidates: Sequence[str] = (), sources: Sequence[SourceStamp] = ())`, storing `self.sources` as a tuple. The subclasses take the same arguments.
-- Rule: an error lists the stamps of the sources the service had read when it decided to raise, in the order read, without duplicates. An error that read nothing lists none.
+- Rule: an error lists the stamps of the sources the service had read when it decided to raise, in the order read, without duplicates. An error that read nothing lists none. Two exceptions: a blank train number lists nothing, even in `train_status` after the station was resolved; and a realtime feed's `Unavailable` passes through with nothing listed, even when the schedule was read first. Successful `line_status` and `train_location` results list only their realtime source (unchanged Plan 4 behavior).
 
 | Error | `sources` |
 | --- | --- |
@@ -41,7 +41,7 @@ The spec says error results "include … the sources they read" (`docs/design.md
 | `resolve_line`: no match | schedule |
 | `normalize_train_number`: blank | none |
 | The schedule has expired | schedule |
-| `require_runs_today`: no train runs today, or not on the line given | schedule |
+| `require_runs_today`: no train runs today, or not on the line given | everything read so far: the schedule, plus trip updates when `train_status`'s feed answered; the schedule and vehicle positions in `train_location` |
 | `train_status`: does not stop at the station, or on more than one line there | the sources `_merged` returned (schedule, plus trip updates when the feed answered) |
 | `train_location`: runs on more than one line today (decided from the schedule) | schedule |
 | `train_location`: not reporting a position, or reporting on more than one line | schedule and vehicle positions |
@@ -100,7 +100,7 @@ ToolRegistry(disclaimer: str)
 - `to_jsonable`: dataclasses become dicts by field; `TimeReading` becomes `{"time": ISO, "source": ...}`; `SourceStamp` becomes `{"name": ..., "last_updated": ISO}`; `date` becomes ISO; tuples become lists. A `datetime` anywhere else raises `TypeError`, which is how an unlabeled time is caught.
 - Envelope keys, in this order: `sources`, `disclaimer`, `notices`, then `data` or `error`. `error` is `{"kind", "message", "candidates"}`; an error envelope's `sources` are the error's `sources` (Task 20), converted like any other stamps, and `[]` when it has none.
 - `call` catches `DomainError` only.
-- `install` adds each spec with `server.add_tool(fn, name=..., description=..., annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True), structured_output=True)`. The function added must keep the handler's signature (so the SDK builds the input schema from it) and return the envelope `dict[str, Any]`; use `functools.wraps`, then set the wrapper's `__annotations__["return"]` to `dict[str, Any]`.
+- `install` adds each spec with `server.add_tool(fn, name=..., description=..., annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True), structured_output=True)`. The function added must keep the handler's signature (so the SDK builds the input schema from it) and return the envelope `dict[str, Any]`; use `functools.wraps`, then set `wrapper.__signature__` to the handler's signature with return type `dict[str, Any]` (`functools.wraps` shares the handler's annotations dict, and `inspect.signature` follows `__wrapped__`).
 - `register` rejects a duplicate name and a description containing a banned word (list in Global Constraints) with `ValueError`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -201,7 +201,7 @@ def register_tools(registry: ToolRegistry, services: Services) -> None
   - `train_location`: `Last reported position of a train, by train number. Pass the line when the same train number runs on more than one line.`
   - `find_station`: `Look up stations by name or code. Returns the closest matches with their codes.`
 
-- [ ] **Step 1: Write the failing tests.** In `tests/doubles.py` add `sample_services(feed=None, clock=None) -> Services` over `sample_schedule()`, and a `sample_feed()` holding a trip update for RED 101 at CENTRAL (2 minutes late), a position for RED 101 and one RED alert, so every example input succeeds. In `tests/test_requirements.py`, `build_registry(feed=None, expired=False)` returns a registry with the five tools over `sample_services`, using `sample_feed()` by default and a clock set to 2028-02-01 when `expired` is true; `REGISTRY = build_registry()`, and `SERVER` is an `MCPServer` with `REGISTRY` installed. If the SDK raises on invalid arguments where the handler test expects `is_error`, assert the raise instead; the requirement is only that bad input never reaches the service.
+- [ ] **Step 1: Write the failing tests.** In `tests/doubles.py` add `sample_services(feed=None, clock=None) -> Services` over `sample_schedule()`, and a `sample_feed()` holding a trip update for RED 101 at CENTRAL (2 minutes late), a position for RED 101 and one RED alert, so every example input succeeds. In `tests/test_requirements.py`, `build_registry(feed=None, expired=False)` returns a registry with the five tools over `sample_services`, using `sample_feed()` by default and a clock set to 2028-02-01 when `expired` is true; `REGISTRY = build_registry()`, and `SERVER` is an `MCPServer` with `REGISTRY` installed. `server.call_tool` raises `ToolError` on invalid arguments (over HTTP the client sees `isError: true`), so the test asserts the raise; the requirement is that bad input never reaches the service.
 
 ```python
 # tests/tools/test_handlers.py
@@ -216,7 +216,8 @@ async def test_limit_and_after_are_validated_by_the_server(registry):
     server = MCPServer("t"); registry.install(server)
     for bad in ({"station": "CENTRAL", "limit": 0}, {"station": "CENTRAL", "limit": 21},
                 {"station": "CENTRAL", "after": "5:40"}, {"station": "CENTRAL", "direction": "north"}):
-        assert (await server.call_tool("next_trains", bad)).is_error is True
+        with pytest.raises(ToolError):
+            await server.call_tool("next_trains", bad)
 ```
 
 ```python
@@ -274,8 +275,8 @@ Write `times_are_labeled` as a recursive walk: a string that parses with `dateti
 ### Task 16: Composition root, HTTP app, and a local run
 
 **Files:**
-- Create: `src/commuter_mcp/app.py`
-- Test: `tests/test_app.py`, `tests/test_source_scan.py`
+- Create: `src/commuter_mcp/app.py`, `src/commuter_mcp/adapters/protobuf_feed.py`, `src/commuter_mcp/adapters/caching_feed.py`
+- Test: `tests/test_app.py`, `tests/test_source_scan.py`, `tests/adapters/test_protobuf_feed.py`, `tests/adapters/test_caching_feed.py`
 
 **Interfaces:**
 - Consumes: everything above.
@@ -287,7 +288,7 @@ def create_app(settings: Settings | None = None, *, schedule: ScheduleRepository
                feed: RealtimeFeed | None = None, clock: Clock | None = None) -> Starlette
 ```
 
-- `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed(inner, clock, ttl, max_stale, fetch_timeout)`, with `fetch_timeout` from `settings.upstream_timeout_seconds` (the `httpx` client keeps the same value as its per-phase timeout); `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start.
+- `create_app` is the only place adapters are constructed. With no overrides it builds: `SqliteScheduleRepository(settings.schedule_path, settings.tz)`; `ProtobufRealtimeFeed` over an `httpx.AsyncClient(timeout=settings.upstream_timeout_seconds)`, wrapped in `CachingRealtimeFeed(inner, clock, ttl, max_stale, fetch_timeout)`, with `fetch_timeout` from `settings.upstream_timeout_seconds` (the `httpx` client keeps the same value as its per-phase timeout); `SystemClock(settings.tz)`. A bad schedule file lets `ScheduleUnreadable` escape, so the process fails to start. The schedule repository is built before the HTTP client, so a refused schedule file leaves nothing open.
 - Shutdown: the app's lifespan closes what `create_app` built, after the SDK app's own lifespan has finished: `SqliteScheduleRepository.close()` and the `httpx.AsyncClient`'s `aclose()`. A schedule or feed passed in as an override belongs to the caller and is not closed.
 - `build_server` creates `MCPServer("chicago-commuter-mcp")`, the four services (`LineStatusService` and `TrainLocationService` take the clock), a `ToolRegistry(settings.disclaimer)`, then `register_tools` and `install`.
 - The app is `server.streamable_http_app(stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=settings.allowed_hosts, allowed_origins=[]))`, with `TransportSecuritySettings` from `mcp.server.transport_security`.
@@ -355,7 +356,9 @@ uv run python -m commuter_mcp.schedule.build --out data/schedule.db
 uv run uvicorn commuter_mcp.app:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
-Expected from the build: a printed summary with about 240 stations, 11 lines and about 70,000 departures. In a second terminal, list tools and call `next_trains` for a real station code with `curl` against `http://127.0.0.1:8080/mcp`, using the headers from `HEADERS`. Expected: an envelope with two sources and departures carrying live times. Then connect the MCP Inspector to the same address and call each of the five tools once. While doing so, look for two things, each built only if seen, as Step 6 describes: stop updates that carry a `delay` and no `time` (if seen, `StopUpdate` gains `delay: timedelta | None` and the departures service applies it to the scheduled time), and trips with an empty `start_date` (if seen, `TripUpdate.service_date` becomes `date | None` and the departures service matches such an update against the service days in progress).
+Expected from the build: a printed summary with about 240 stations, 11 lines and about 70,000 departures. In a second terminal, list tools and call `next_trains` for a real station code with `curl` against `http://127.0.0.1:8080/mcp`, using the headers from `HEADERS`. Expected: an envelope with two sources and departures carrying live times. Then connect the MCP Inspector to the same address and call each of the five tools once. The Inspector must connect through its proxy: a browser-direct connection sends an `Origin` header and gets 403. While doing so, look for two things, each built only if seen, as Step 6 describes: stop updates that carry a `delay` and no `time` (if seen, `StopUpdate` gains `delay: timedelta | None` and the departures service applies it to the scheduled time), and trips with an empty `start_date` (if seen, `TripUpdate.service_date` becomes `date | None` and the departures service matches such an update against the service days in progress).
 
 - [ ] **Step 6: Note anything the real data showed** that a test did not cover, as a new failing test in the owning task's test file, and fix it.
+
+  *Run of December 16, 2026:* the schedule build produced 241 stations, 11 lines and 69,913 departures. `curl` stood in for the Inspector and called all five tools, with live times on running trains. The feed showed no delay-only stop updates and no empty start dates, so this step added nothing.
 - [ ] **Step 7: Commit:** `feat: add composition root and HTTP app`.

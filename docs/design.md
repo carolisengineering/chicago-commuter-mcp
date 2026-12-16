@@ -1,6 +1,6 @@
 # chicago-commuter-mcp — Design
 
-Last updated December 12, 2026.
+Last updated December 16, 2026.
 
 ## 1. Overview
 
@@ -99,6 +99,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 
 - One base class, `DomainError`, with three subclasses: `NotFound`, `Ambiguous` and `Unavailable`. They map one-to-one to the envelope's error kinds.
 - `NotFound` and `Ambiguous` carry optional candidates.
+- Every domain error carries the stamps of the sources it read, in the order read and without duplicates; empty when it read none.
 - The registration wrapper catches `DomainError` only. Any other exception is a bug and is left to surface as one.
 
 **Key value objects**
@@ -275,8 +276,11 @@ Transport and auth are as in Architecture.
 | Max tool result | About 150,000 characters (claude.ai); 25,000 tokens (Claude Code) |
 | Where requests come from | Anthropic's cloud, so the server must be public |
 
-- **Return 404 for every `/.well-known/*` path,** including path-specific ones like `/.well-known/oauth-protected-resource/mcp`. A 401 there makes claude.ai try OAuth sign-up and fail with "Couldn't register." SDK version 2.3.0 with no auth configured already returns 404 for these paths (checked December 11, 2026). Keep a test for it so an SDK upgrade cannot change it unnoticed.
+- **Return 404 for every `/.well-known/*` path,** including path-specific ones like `/.well-known/oauth-protected-resource/mcp`. A 401 there makes claude.ai try OAuth sign-up and fail with "Couldn't register." The app's own catch-all route answers every method on these paths with 404 and an empty body. It sits before the MCP mount, so it wins whatever the SDK does in a later version. A test covers it.
 - **Host header:** the SDK rejects requests whose `Host` header is not on its allow-list, with status 421. The default list covers only local addresses, so the Cloud Run host name must be added through config or every request from Claude fails.
+- **Origin policy:** DNS-rebinding protection allows only the configured hosts and no origins, so a request carrying an `Origin` header gets 403. The MCP Inspector must connect through its proxy, not browser-direct. Whether claude.ai's backend sends `Origin` is checked in the deploy plan's connection test; if it does, list that origin rather than turning protection off.
+- **Two error shapes:** domain errors (`not_found`, `ambiguous`, `unavailable`) return the full envelope as a normal result (`isError: false`). Invalid arguments rejected by the SDK's schema validation, and unexpected server errors, return an MCP error result (`isError: true`) with no envelope; an unexpected error's text is not sent to the client.
+- **Transport:** stateless, with JSON responses. The local run command is `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
 - **TLS:** use Cloud Run's default `run.app` URL, which has a complete, publicly trusted certificate chain.
 - **Don't block** Anthropic's IP range `160.79.104.0/21`.
 - **Test order:** MCP Inspector, then Claude Code, then claude.ai. If the first two connect but claude.ai doesn't, the problem is sign-in discovery, not the server.
@@ -303,6 +307,7 @@ All settings are environment variables, read once at startup into a single typed
 - **Fail fast:** the server refuses to start if the disclaimer or API token is blank, a feed URL is missing or is not an http or https URL, no allowed host is named, or the time-to-live is below 30 seconds.
 - **Two settings objects:** the server's and the schedule builder's. The builder reads only the two schedule URLs and the time zone, so the pipeline needs no feed credentials. Both share the time zone setting.
 - Never commit credentials to the repo.
+- **Logging:** INFO by default. The `httpx` and `mcp.server.streamable_http` loggers are held at WARNING, and no log line contains a feed URL or the token. Warnings are logged for a non-200 feed response (naming the feed and the status code), for skipped unreadable entities (with a count), and for a failed refresh.
 - The upstream agency's name appears only in config values (feed URLs and disclaimer text), not in code, tool names or tool descriptions.
 
 ## 12. Open decisions

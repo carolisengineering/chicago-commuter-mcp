@@ -32,6 +32,15 @@ TZ = ZoneInfo("America/Chicago")
 NOW = datetime(2027, 3, 10, 17, 15, tzinfo=TZ)  # a Wednesday
 PUBLISHED = datetime(2027, 3, 9, 2, 20, 3, tzinfo=TZ)
 
+# The settings every test must give: feed credentials, feed URLs, and the disclaimer.
+BASE = dict(
+    feed_api_key="k",
+    feed_trip_updates_url="https://x/t",
+    feed_vehicle_positions_url="https://x/p",
+    feed_alerts_url="https://x/a",
+    disclaimer="Not affiliated with the agency.",
+)
+
 
 class FixedClock:
     def __init__(self, now: datetime = NOW) -> None:
@@ -258,3 +267,32 @@ def loc(positions: Sequence[VehiclePosition] = ()):
     from commuter_mcp.services.train_location import TrainLocationService
 
     return TrainLocationService(sample_schedule(), InMemoryFeed(positions=positions), FixedClock())
+
+
+def sample_feed() -> InMemoryFeed:
+    """A feed with RED 101 two minutes late at CENTRAL, its position, and one RED alert."""
+    return InMemoryFeed(
+        trip_updates=[update("RED", "101", "CENTRAL", 2)],
+        positions=[pos("RED", "101", 41.88, -87.64)],
+        alerts=[Alert("a1", ("RED",), (), "Red Line delays", "Expect short delays.", None)],
+    )
+
+
+def sample_services(feed: InMemoryFeed | None = None, clock: FixedClock | None = None):
+    """The four services over the sample schedule, with an empty feed and the fixed clock by default."""
+    from commuter_mcp.services.departures import DeparturesService
+    from commuter_mcp.services.line_status import LineStatusService
+    from commuter_mcp.services.station_lookup import StationLookup
+    from commuter_mcp.services.train_location import TrainLocationService
+    from commuter_mcp.tools.handlers import Services
+
+    schedule = sample_schedule()
+    feed = feed or InMemoryFeed()
+    clock = clock or FixedClock()
+    stations = StationLookup(schedule)
+    return Services(
+        stations=stations,
+        departures=DeparturesService(schedule, feed, clock, stations),
+        line_status=LineStatusService(schedule, feed, clock),
+        train_location=TrainLocationService(schedule, feed, clock),
+    )

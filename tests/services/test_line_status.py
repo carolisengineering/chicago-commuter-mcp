@@ -73,3 +73,17 @@ async def test_line_status_compares_instants_across_the_fall_back_hour():
     now = datetime(2027, 11, 7, 1, 15, fold=1, tzinfo=TZ)  # 01:15 CST, 45 minutes after the alert ended
     service = LineStatusService(sample_schedule(), InMemoryFeed(alerts=(timed((None, ended)),)), FixedClock(now))
     assert (await service.line_status("RED")).data["alerts"] == []
+
+
+async def test_unknown_line_lists_the_schedule():
+    with pytest.raises(NotFound) as e:
+        await LineStatusService(sample_schedule(), InMemoryFeed(), FixedClock()).line_status("green")
+    assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+async def test_feed_down_lists_nothing():
+    feed = InMemoryFeed()
+    feed.fail = True
+    with pytest.raises(Unavailable) as e:
+        await LineStatusService(sample_schedule(), feed, FixedClock()).line_status("RED")
+    assert e.value.sources == ()
