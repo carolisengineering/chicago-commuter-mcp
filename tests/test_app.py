@@ -78,14 +78,17 @@ def test_missing_schedule_file_stops_startup(tmp_path):
 def test_request_urls_are_kept_out_of_the_log(caplog):
     caplog.set_level(logging.INFO)  # the root level create_app sets outside pytest
     httpx_logger = logging.getLogger("httpx")
-    before = httpx_logger.level
-    httpx_logger.setLevel(logging.NOTSET)  # so the check cannot pass on an earlier test's setting
+    loggers = [logging.getLogger(n) for n in ("httpx", "mcp.server.streamable_http")]
+    before = [lg.level for lg in loggers]
+    for lg in loggers:
+        lg.setLevel(logging.NOTSET)  # so the check cannot pass on an earlier test's setting
     try:
-        assert httpx_logger.isEnabledFor(logging.INFO)
+        assert all(lg.isEnabledFor(logging.INFO) for lg in loggers)
         create_app(Settings(_env_file=None, **BASE), schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
-        assert httpx_logger.getEffectiveLevel() == logging.WARNING
+        assert [lg.getEffectiveLevel() for lg in loggers] == [logging.WARNING, logging.WARNING]
     finally:
-        httpx_logger.setLevel(before)
+        for lg, level in zip(loggers, before):
+            lg.setLevel(level)
 
 
 class _RecordingSchedule(SqliteScheduleRepository):

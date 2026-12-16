@@ -119,7 +119,9 @@ async def _not_found(request: Request) -> Response:
 def _configure_logging() -> None:
     """Log at INFO, set up once (basicConfig does nothing when the root logger has handlers).
 
-    httpx logs each request's URL at INFO, so it is held to WARNING.
+    httpx logs each request's URL at INFO, so it is held to WARNING. The SDK's streamable HTTP
+    transport logs "Terminating session" at INFO on every stateless request, so it is held there too.
     """
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("mcp.server.streamable_http").setLevel(logging.WARNING)

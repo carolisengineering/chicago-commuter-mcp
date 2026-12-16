@@ -52,6 +52,20 @@ def times_are_labeled(node) -> bool:
     return True
 
 
+def test_times_are_labeled_accepts_labeled_and_date_only():
+    assert times_are_labeled({"time": "2027-03-10T17:15:00-06:00", "source": "live"})
+    assert times_are_labeled({"service_date": "2027-03-10"})
+
+
+@pytest.mark.parametrize("node", [
+    {"at": "2027-03-10T17:15:00-06:00"},
+    ["2027-03-10T17:15:00-06:00"],
+    {"time": "2027-03-10T17:15:00-06:00", "source": "guess"},
+])
+def test_times_are_labeled_rejects_unlabeled_times(node):
+    assert not times_are_labeled(node)
+
+
 @pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
 async def test_envelope_rules(spec):
     env = await REGISTRY.call(spec.name, spec.example)
