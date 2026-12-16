@@ -14,11 +14,66 @@
 
 **Done when:** `uv run pytest` passes for the whole suite, and the hand run in Task 16 step 5 returns live departures from the real feeds.
 
-**Tasks:** 13, 14, 16. Task numbers run across all five plans, so a reference such as "Task 5" means the same task everywhere.
+**Tasks:** 20, 13, 14, 16, in that order. Task numbers run across all five plans, so a reference such as "Task 5" means the same task everywhere. Task 20 was added later, so its number is out of order.
 
 ## Review Focus
 
 - `limit` of zero, negative or very large. Expected: rejected below 1, capped at 20. Task 14.
+- An error that read a data source lists it in `sources`; an error that read nothing (a blank train number, a realtime feed with nothing usable) lists none. Tasks 20 and 13.
+
+---
+
+### Task 20: Sources on domain errors
+
+The spec says error results "include … the sources they read" (`docs/design.md`, sections 2 and 8). A `DomainError` carries no stamps, so the registry could not list any. This task gives errors their sources, so Task 13 can put them in the envelope.
+
+**Files:**
+- Modify: `src/commuter_mcp/domain/errors.py`, `services/station_lookup.py`, `services/departures.py`, `services/line_status.py`, `services/train_location.py`, `docs/design.md`
+- Test: `tests/domain/test_errors.py` (create), and the service test files in `tests/services/`
+
+**Interfaces:**
+- Produces: `DomainError(message: str, candidates: Sequence[str] = (), sources: Sequence[SourceStamp] = ())`, storing `self.sources` as a tuple. The subclasses take the same arguments.
+- Rule: an error lists the stamps of the sources the service had read when it decided to raise, in the order read, without duplicates. An error that read nothing lists none.
+
+| Error | `sources` |
+| --- | --- |
+| `StationLookup.resolve`: no match, or more than one | schedule |
+| `resolve_line`: no match | schedule |
+| `normalize_train_number`: blank | none |
+| The schedule has expired | schedule |
+| `require_runs_today`: no train runs today, or not on the line given | schedule |
+| `train_status`: does not stop at the station, or on more than one line there | the sources `_merged` returned (schedule, plus trip updates when the feed answered) |
+| `train_location`: runs on more than one line today (decided from the schedule) | schedule |
+| `train_location`: not reporting a position, or reporting on more than one line | schedule and vehicle positions |
+| `Unavailable` raised by a realtime feed | none; it passes through unchanged |
+
+- An error raised inside a service and passed through another (a station error in `next_trains`, a line error in `line_status`) keeps the sources it was raised with.
+
+- [ ] **Step 1: Write the failing tests.** In `tests/domain/test_errors.py`: sources default to `()`, a list becomes a tuple, and candidates still work alongside them. In the service test files, one test per row of the table above that reads `e.value.sources` and checks the source names, for example:
+
+```python
+async def test_unknown_station_lists_the_schedule():
+    with pytest.raises(NotFound) as e: await svc().next_trains("zzzzqq")
+    assert [s.name for s in e.value.sources] == ["schedule"]
+
+async def test_not_reporting_lists_schedule_and_positions():
+    with pytest.raises(NotFound) as e: await loc().train_location("103")
+    assert [s.name for s in e.value.sources] == ["schedule", "vehicle_positions"]
+
+async def test_blank_train_number_lists_nothing():
+    with pytest.raises(NotFound) as e: await loc().train_location("  ")
+    assert e.value.sources == ()
+
+async def test_feed_down_line_status_lists_nothing():
+    feed = InMemoryFeed(); feed.fail = True
+    with pytest.raises(Unavailable) as e: await LineStatusService(sample_schedule(), feed, FixedClock()).line_status("RED")
+    assert e.value.sources == ()
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/domain/test_errors.py tests/services -v`. Expected: FAIL; `sources` is not accepted or is empty.
+- [ ] **Step 3: Implement.** Pass the stamps where each error is raised. `require_runs_today` and `resolve_line` already have the schedule or can be given its stamp; keep `normalize_train_number` free of sources. In `docs/design.md`, under "Domain errors", add that every domain error carries the stamps of the sources it read, empty when it read none.
+- [ ] **Step 4: Run** `uv run pytest`. Expected: PASS, with no warnings.
+- [ ] **Step 5: Commit:** `feat: carry the sources read on domain errors`.
 
 ---
 
@@ -29,7 +84,7 @@
 - Test: `tests/tools/test_registry.py`
 
 **Interfaces:**
-- Consumes: `ToolResult`, `DomainError`, `TimeReading`, `SourceStamp`.
+- Consumes: `ToolResult`, `DomainError` (with `sources`, from Task 20), `TimeReading`, `SourceStamp`.
 - Produces:
 
 ```python
@@ -43,7 +98,7 @@ ToolRegistry(disclaimer: str)
 ```
 
 - `to_jsonable`: dataclasses become dicts by field; `TimeReading` becomes `{"time": ISO, "source": ...}`; `SourceStamp` becomes `{"name": ..., "last_updated": ISO}`; `date` becomes ISO; tuples become lists. A `datetime` anywhere else raises `TypeError`, which is how an unlabeled time is caught.
-- Envelope keys, in this order: `sources`, `disclaimer`, `notices`, then `data` or `error`. `error` is `{"kind", "message", "candidates"}`; an error envelope has `sources: []`.
+- Envelope keys, in this order: `sources`, `disclaimer`, `notices`, then `data` or `error`. `error` is `{"kind", "message", "candidates"}`; an error envelope's `sources` are the error's `sources` (Task 20), converted like any other stamps, and `[]` when it has none.
 - `call` catches `DomainError` only.
 - `install` adds each spec with `server.add_tool(fn, name=..., description=..., annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True), structured_output=True)`. The function added must keep the handler's signature (so the SDK builds the input schema from it) and return the envelope `dict[str, Any]`; use `functools.wraps`, then set the wrapper's `__annotations__["return"]` to `dict[str, Any]`.
 - `register` rejects a duplicate name and a description containing a banned word (list in Global Constraints) with `ValueError`.
@@ -68,10 +123,15 @@ async def test_success_envelope():
     assert env["data"] == {"when": {"time": NOW.isoformat(), "source": "live"}, "day": "2027-03-10"}
 
 async def test_domain_error_envelope():
-    async def demo(x: int) -> ToolResult: raise Ambiguous("Which line?", ["BLUE", "RED"])
+    async def demo(x: int) -> ToolResult: raise Ambiguous("Which line?", ["BLUE", "RED"], sources=(STAMP,))
     env = await registry_with(demo).call("demo", {"x": 1})
     assert list(env) == ["sources", "disclaimer", "notices", "error"]
+    assert env["sources"] == [{"name": "schedule", "last_updated": NOW.isoformat()}]
     assert env["error"] == {"kind": "ambiguous", "message": "Which line?", "candidates": ["BLUE", "RED"]}
+
+async def test_error_that_read_nothing_has_no_sources():
+    async def demo(x: int) -> ToolResult: raise NotFound("No train number given.")
+    assert (await registry_with(demo).call("demo", {"x": 1}))["sources"] == []
 
 async def test_other_exceptions_are_not_swallowed():
     async def demo(x: int) -> ToolResult: raise RuntimeError("bug")
@@ -190,6 +250,10 @@ async def test_error_results_keep_the_envelope(spec):
     feed = InMemoryFeed(); feed.fail = True
     env = await build_registry(feed, expired=True).call(spec.name, spec.example)
     assert env["disclaimer"] == "Not affiliated." and ("data" in env) != ("error" in env)
+
+async def test_unknown_station_error_lists_the_schedule():
+    env = await REGISTRY.call("next_trains", {"station": "zzzzqq"})
+    assert env["error"]["kind"] == "not_found" and [s["name"] for s in env["sources"]] == ["schedule"]
 
 async def test_result_stays_small():
     env = await REGISTRY.call("next_trains", {"station": "CENTRAL", "limit": 20})
