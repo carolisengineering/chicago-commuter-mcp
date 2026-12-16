@@ -4,14 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from commuter_mcp.settings import BuildSettings, Settings
-
-BASE = dict(
-    feed_api_key="k",
-    feed_trip_updates_url="https://x/t",
-    feed_vehicle_positions_url="https://x/p",
-    feed_alerts_url="https://x/a",
-    disclaimer="Not affiliated with the agency.",
-)
+from tests.doubles import BASE
 
 
 @pytest.fixture(autouse=True)

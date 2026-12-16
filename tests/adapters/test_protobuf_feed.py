@@ -1,4 +1,5 @@
 import gzip
+import logging
 from datetime import date, datetime
 
 import httpx
@@ -412,3 +413,22 @@ def test_alert_with_non_utf8_text_is_skipped_and_the_rest_kept():
     items = _decoded_or_unavailable(decode_alerts, _corrupt(m))
     assert items is not None, "expected a skip, not a whole-message failure"
     assert [a.id for a in items] == ["A2"]
+
+
+async def test_bad_status_is_logged_without_the_url_or_token(caplog):
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(Unavailable):
+        await feed_with(lambda r: httpx.Response(503)).vehicle_positions()
+    [record] = [r for r in caplog.records if r.name == protobuf_feed.__name__]
+    assert record.levelno == logging.WARNING
+    assert "vehicle_positions" in record.getMessage() and "503" in record.getMessage()
+    assert "secret-token" not in caplog.text and "feed.example" not in caplog.text
+
+
+def test_skipped_entities_are_logged_with_a_count(caplog):
+    caplog.set_level(logging.WARNING)
+    m = message(); trip(m, "101", start_date="x"); trip(m, "102", start_date="y"); trip(m, "103")
+    decode_trip_updates(m.SerializeToString(), TZ)
+    [record] = [r for r in caplog.records if r.name == protobuf_feed.__name__]
+    assert record.levelno == logging.WARNING
+    assert "2" in record.getMessage() and "trip_updates" in record.getMessage()

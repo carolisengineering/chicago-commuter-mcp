@@ -1,5 +1,6 @@
 """Upstream client for the three GTFS-realtime feeds: protobuf bytes in, domain objects out."""
 
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -19,6 +20,8 @@ from commuter_mcp.domain.model import (
     TripUpdate,
     VehiclePosition,
 )
+
+logger = logging.getLogger(__name__)
 
 _UNREADABLE = "The live feed returned unreadable data."
 _UNREACHABLE = "The live feed could not be reached."
@@ -80,6 +83,8 @@ def _decode[T](
             continue
         if item is not None:
             items.append(item)
+    if malformed:
+        logger.warning("Skipped %d unreadable entities in the %s feed", malformed, source)
     if malformed and not items:
         raise Unavailable(_UNREADABLE)
     return FeedSnapshot(tuple(items), SourceStamp(source, fetched_at))
@@ -206,15 +211,15 @@ class ProtobufRealtimeFeed:
         self._tz = tz
 
     async def trip_updates(self) -> FeedSnapshot[TripUpdate]:
-        return decode_trip_updates(await self._get(self._urls.trip_updates), self._tz)
+        return decode_trip_updates(await self._get("trip_updates", self._urls.trip_updates), self._tz)
 
     async def vehicle_positions(self) -> FeedSnapshot[VehiclePosition]:
-        return decode_vehicle_positions(await self._get(self._urls.vehicle_positions), self._tz)
+        return decode_vehicle_positions(await self._get("vehicle_positions", self._urls.vehicle_positions), self._tz)
 
     async def alerts(self) -> FeedSnapshot[Alert]:
-        return decode_alerts(await self._get(self._urls.alerts), self._tz)
+        return decode_alerts(await self._get("alerts", self._urls.alerts), self._tz)
 
-    async def _get(self, url: str) -> bytes:
+    async def _get(self, feed: str, url: str) -> bytes:
         # The body is asked for uncompressed and read exactly as sent, so the cap counts the bytes
         # that arrive and a small compressed body can never expand past it. A body compressed
         # anyway does not decode, and the feed is unreadable.
@@ -222,6 +227,8 @@ class ProtobufRealtimeFeed:
         try:
             async with self._client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
+                    # Names the feed, never the URL or the token.
+                    logger.warning("The %s feed answered with status %d", feed, response.status_code)
                     raise Unavailable(_UNREACHABLE)
                 body = bytearray()
                 async for chunk in response.aiter_raw():

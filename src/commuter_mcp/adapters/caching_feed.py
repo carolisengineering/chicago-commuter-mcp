@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from datetime import datetime, timedelta
 from commuter_mcp.domain.errors import Unavailable
 from commuter_mcp.domain.model import Alert, FeedSnapshot, TripUpdate, VehiclePosition
 from commuter_mcp.ports import Clock, RealtimeFeed
+
+logger = logging.getLogger(__name__)
 
 _UNAVAILABLE = "Live train data is not available right now."
 
@@ -91,7 +94,7 @@ class CachingRealtimeFeed:
             # Stamped before the fetch starts: the attempt counts toward the polling limit
             # whatever happens to the callers.
             entry.attempted_at = now
-            entry.task = asyncio.create_task(self._refresh(entry, fetch, now))
+            entry.task = asyncio.create_task(self._refresh(name, entry, fetch, now))
             entry.task.add_done_callback(lambda task: self._finished(entry, task))
         await asyncio.shield(entry.task)
         if (fresh := self._fresh(entry)) is not None:
@@ -99,21 +102,27 @@ class CachingRealtimeFeed:
         return self._last_good(entry)
 
     async def _refresh[T](
-        self, entry: _Entry, fetch: Callable[[], Awaitable[FeedSnapshot[T]]], attempted_at: datetime
+        self, name: str, entry: _Entry, fetch: Callable[[], Awaitable[FeedSnapshot[T]]], attempted_at: datetime
     ) -> None:
         try:
             async with asyncio.timeout(self._fetch_timeout.total_seconds()):
                 snapshot = await fetch()
         except (Unavailable, TimeoutError) as error:
-            _release_frames(error)
-            entry.error = error
+            self._failed(name, entry, error)
         except Exception as error:
-            _release_frames(error)
-            entry.error = error
+            self._failed(name, entry, error)
             raise
         else:
             entry.fetched = _Fetched(snapshot, attempted_at)
             entry.error = None
+
+    @staticmethod
+    def _failed(name: str, entry: _Entry, error: Exception) -> None:
+        """Store a failed refresh's error, its frames released, and log it."""
+        _release_frames(error)
+        entry.error = error
+        # A deadline's TimeoutError has no message of its own.
+        logger.warning("Refresh of the %s feed failed: %s", name, str(error) or type(error).__name__)
 
     @staticmethod
     def _finished(entry: _Entry, task: asyncio.Task[None]) -> None:

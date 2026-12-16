@@ -1,10 +1,12 @@
 import asyncio
 import gc
+import logging
 import weakref
 from datetime import timedelta
 
 import pytest
 
+from commuter_mcp.adapters import caching_feed
 from commuter_mcp.adapters.caching_feed import CachingRealtimeFeed
 from commuter_mcp.domain.errors import Unavailable
 from tests.doubles import NOW, FixedClock, InMemoryFeed
@@ -267,3 +269,14 @@ async def test_unexpected_error_releases_frames_and_still_reaches_the_waiter():
     with pytest.raises(RuntimeError, match="boom"): await cache.alerts()
     gc.collect()
     assert feed.payload_ref() is None
+
+
+async def test_failed_refresh_is_logged(caplog):
+    caplog.set_level(logging.WARNING)
+    feed = InMemoryFeed()
+    feed.fail = True
+    with pytest.raises(Unavailable):
+        await make(feed, FixedClock()).alerts()
+    [record] = [r for r in caplog.records if r.name == caching_feed.__name__]
+    assert record.levelno == logging.WARNING
+    assert "alerts" in record.getMessage() and "The alerts feed is unavailable." in record.getMessage()

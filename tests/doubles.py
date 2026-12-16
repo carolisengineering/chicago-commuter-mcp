@@ -32,6 +32,15 @@ TZ = ZoneInfo("America/Chicago")
 NOW = datetime(2027, 3, 10, 17, 15, tzinfo=TZ)  # a Wednesday
 PUBLISHED = datetime(2027, 3, 9, 2, 20, 3, tzinfo=TZ)
 
+# The settings every test must give: feed credentials, feed URLs, and the disclaimer.
+BASE = dict(
+    feed_api_key="k",
+    feed_trip_updates_url="https://x/t",
+    feed_vehicle_positions_url="https://x/p",
+    feed_alerts_url="https://x/a",
+    disclaimer="Not affiliated with the agency.",
+)
+
 
 class FixedClock:
     def __init__(self, now: datetime = NOW) -> None:
