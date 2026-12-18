@@ -22,6 +22,7 @@ The work is split into five plans. Each one ends with a passing test suite and m
 | 3b | `2026-12-13-commuter-mcp-3b-realtime-hardening.md` | Realtime Hardening | 17, 18, 19 | 3 | Plan 3. |
 | 4 | `2026-12-11-commuter-mcp-4-services.md` | Services | 10, 11, 12 | 3 | Plan 1 (Foundation) and Task 8 from Plan 2 (station lookup). Plan 3 (for Task 12's decoder change); the tests use `InMemoryFeed`. |
 | 5 | `2026-12-11-commuter-mcp-5-tools-and-server.md` | Tools and Server | 20, 13, 14, 16 | 4 | Plans 1, 2, 3 and 4. |
+| 6 | `2026-12-18-commuter-mcp-6-line-filter.md` | Line Filter | 21, 22 | 2 | Plans 1 to 5. |
 
 Plans 2 and 3 do not depend on each other. Plan 4 needs Plan 1 and the station lookup from Plan 2. Plan 5 needs all four before it.
 

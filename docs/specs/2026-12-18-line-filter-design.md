@@ -1,6 +1,6 @@
 # Line filter for `next_trains`, and looser line matching
 
-**Status:** draft, December 18, 2026.
+**Status:** approved December 18, 2026. Plan: `docs/plans/2026-12-18-commuter-mcp-6-line-filter.md`.
 
 ## Why
 
