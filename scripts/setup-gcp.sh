@@ -325,7 +325,8 @@ else
     --project="$PROJECT_ID" >/dev/null
   echo "created"
 fi
-WIF_PROVIDER="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
+# A just-created provider can briefly be NOT_FOUND, so retry (progress goes to stderr).
+WIF_PROVIDER="$(retry "reading provider name" gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
   --workload-identity-pool="$WIF_POOL" --location=global --project="$PROJECT_ID" \
   --format='value(name)')"
 [[ "$WIF_PROVIDER" == "projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL}/providers/${WIF_PROVIDER_ID}" ]] \
