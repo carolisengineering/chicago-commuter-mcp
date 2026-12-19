@@ -41,7 +41,7 @@ gcloud run services describe "$SERVICE" --region "$REGION" --format=json >"${WOR
 
 # 2. A timer run deploys only when the schedule or the commit changed.
 if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-  curl -fsS --max-time 60 "$SCHEDULE_PUBLISHED_URL" >"${WORK_DIR}/published.txt"
+  curl -fsSL --max-time 60 "$SCHEDULE_PUBLISHED_URL" >"${WORK_DIR}/published.txt"
   decision="$(uv run python scripts/deploy_steps.py decide \
     --published-file "${WORK_DIR}/published.txt" \
     --service-json "${WORK_DIR}/service.json" \

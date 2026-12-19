@@ -21,3 +21,8 @@ def test_image_installs_the_project_non_editable():
     syncs = [line for line in (ROOT / "Dockerfile").read_text().splitlines() if "uv sync" in line]
     assert syncs
     assert "--no-editable" in syncs[-1]
+
+
+def test_ci_credentials_file_is_ignored_by_git_and_docker():
+    for name in (".gitignore", ".dockerignore"):
+        assert "gha-creds-*.json" in (ROOT / name).read_text().splitlines()

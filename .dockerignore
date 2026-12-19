@@ -1,6 +1,8 @@
 # Local-only files that must never reach the image.
 .env
 .env.*
+# CI sign-in file written into the checkout by google-github-actions/auth.
+gha-creds-*.json
 .git
 .gitignore
 .superpowers

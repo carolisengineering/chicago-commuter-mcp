@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 FAKES = {
     "curl": (
+        'echo "curl $*" >> "$FAKE_LOG"\n'
+        '[ -n "$FAKE_CURL_FAIL" ] && exit 22\n'
         'out=""; w=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; [ "$1" = -w ] && w=1; shift; done\n'
         '[ -n "$out" ] && echo x > "$out"\n'
         '[ -n "$w" ] && printf 200 || echo 2026-01-01\n'
@@ -144,3 +146,17 @@ def test_push_run_updates_only_image_and_labels(repo):
     status = subprocess.run(["git", "status", "--porcelain"], cwd=work, capture_output=True, text=True)
     assert status.stdout == ""
     assert "-dirty" not in log
+
+
+def test_failed_published_download_stops_before_deciding(repo):
+    result, log = run_ci(repo, GITHUB_EVENT_NAME="schedule", FAKE_CURL_FAIL="1")
+    assert result.returncode != 0
+    assert "decide" not in log
+    assert "docker" not in log
+
+
+def test_push_run_never_checks_the_published_file(repo):
+    result, log = run_ci(repo)
+    assert result.returncode == 0, result.stderr
+    assert "decide" not in log
+    assert "example.com/p.txt" not in log
