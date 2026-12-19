@@ -55,7 +55,7 @@ Timer runs compare two labels on the live service, `schedule-published` (UTC, `Y
 
 A CI deploy changes only the image and the labels. It sends all traffic to the new revision and checks that `tools/list` returns five tools at the service's predictable host. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
 
-The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 2 newest images. If the live image is gone, the run fails with "live image not in the registry; run scripts/deploy.sh". If the service does not exist, it fails with "Run scripts/deploy.sh first."
+The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 2 newest images. If the live image is gone, the run fails with "live image not in the registry; run scripts/deploy.sh". If the service cannot be read (it does not exist yet, or the account lacks access), it fails with gcloud's error and "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh."
 
 GitHub signs in to Google Cloud with Workload Identity Federation, with no stored key. Only a run on main can do it.
 
@@ -71,7 +71,7 @@ GitHub emails the person who triggered the run. For timer runs, that is the pers
 
 - **Tests:** a test failed. Nothing was deployed.
 - **The Google sign-in step (google-github-actions/auth):** the sign-in was refused. Check that the repository variables are set and that `scripts/setup-gcp.sh` ran (see "One-time setup").
-- **Deploy:** read the last lines of the log. Common messages: "Run scripts/deploy.sh first." (no service yet), "live image not in the registry; run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), and a failed five-tool check after the deploy.
+- **Deploy:** read the last lines of the log. Common messages: "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh." (no service yet, or no access to it), "live image not in the registry; run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), and a failed five-tool check after the deploy.
 
 ## When the schedule shrinks sharply
 

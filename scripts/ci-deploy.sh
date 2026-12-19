@@ -30,14 +30,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 1. The service must exist (the first deploy is done by hand with scripts/deploy.sh).
-svc="$(gcloud run services list --region "$REGION" --filter="metadata.name=${SERVICE}" --format='value(metadata.name)')"
-if [[ -z "$svc" ]]; then
-  echo "Run scripts/deploy.sh first." >&2
+# 1. Read the service (the first deploy is done by hand with scripts/deploy.sh).
+# describe, not list: the deploy account's role is on the service only.
+# service.json holds the live settings, so it is never printed.
+if ! gcloud run services describe "$SERVICE" --region "$REGION" --format=json \
+    >"${WORK_DIR}/service.json" 2>"${WORK_DIR}/describe.err"; then
+  cat "${WORK_DIR}/describe.err" >&2
+  echo "Could not read the ${SERVICE} service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh." >&2
   exit 1
 fi
-# service.json holds the live settings, so it is never printed.
-gcloud run services describe "$SERVICE" --region "$REGION" --format=json >"${WORK_DIR}/service.json"
 
 # 2. A timer run deploys only when the schedule or the commit changed.
 if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then

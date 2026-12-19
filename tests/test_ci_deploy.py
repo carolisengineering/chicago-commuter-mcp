@@ -30,8 +30,7 @@ FAKES = {
     "gcloud": (
         'echo "gcloud $*" >> "$FAKE_LOG"\n'
         'case "$*" in\n'
-        '  *"services list"*) echo "$FAKE_SERVICE" ;;\n'
-        '  *"services describe"*) echo "{}" ;;\n'
+        '  *"services describe"*) [ -z "$FAKE_SERVICE" ] && { echo "ERROR: PERMISSION_DENIED" >&2; exit 1; }; echo "{}" ;;\n'
         "esac\n"
     ),
     "docker": (
@@ -97,8 +96,17 @@ def run_ci(repo, **env):
 def test_missing_service_says_to_run_deploy_first(repo):
     result, log = run_ci(repo, FAKE_SERVICE="")
     assert result.returncode == 1
-    assert "Run scripts/deploy.sh first." in result.stderr
+    assert "PERMISSION_DENIED" in result.stderr
+    assert "Could not read the commuter-mcp service." in result.stderr
+    assert "run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh." in result.stderr
     assert "docker" not in log
+
+
+def test_happy_run_never_lists_services(repo):
+    result, log = run_ci(repo)
+    assert result.returncode == 0, result.stderr
+    assert "services describe" in log
+    assert "services list" not in log
 
 
 def test_unchanged_schedule_event_skips(repo):
