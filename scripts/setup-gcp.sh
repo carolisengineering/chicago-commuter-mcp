@@ -292,7 +292,7 @@ if [[ "$pool_state" == "ACTIVE" ]]; then
 elif [[ -n "$pool_state" ]]; then
   die "pool ${WIF_POOL} exists but its state is ${pool_state}, not ACTIVE. A deleted pool is kept for 30 days and blocks the name. Undelete it with: gcloud iam workload-identity-pools undelete ${WIF_POOL} --location=global --project=${PROJECT_ID}"
 else
-  retry "creating pool ${WIF_POOL}" gcloud iam workload-identity-pools create "$WIF_POOL" \
+  gcloud iam workload-identity-pools create "$WIF_POOL" \
     --location=global \
     --display-name="GitHub Actions" \
     --project="$PROJECT_ID" >/dev/null
@@ -303,18 +303,25 @@ step "Workload Identity provider ${WIF_PROVIDER_ID}"
 provider_state="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
   --workload-identity-pool="$WIF_POOL" --location=global --project="$PROJECT_ID" \
   --format='value(state)' 2>/dev/null || true)"
+WIF_CONDITION="assertion.repository == '${GITHUB_REPO}' && assertion.ref == 'refs/heads/main'"
 if [[ "$provider_state" == "ACTIVE" ]]; then
+  existing_condition="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
+    --workload-identity-pool="$WIF_POOL" --location=global --project="$PROJECT_ID" \
+    --format='value(attributeCondition)')"
+  if [[ "$existing_condition" != "$WIF_CONDITION" ]]; then
+    die "provider ${WIF_PROVIDER_ID} has a different condition than expected (${existing_condition}). It is the security boundary, so it is not changed automatically. To update it: gcloud iam workload-identity-pools providers update-oidc ${WIF_PROVIDER_ID} --workload-identity-pool=${WIF_POOL} --location=global --project=${PROJECT_ID} --attribute-condition=\"${WIF_CONDITION}\""
+  fi
   echo "already present"
 elif [[ -n "$provider_state" ]]; then
   die "provider ${WIF_PROVIDER_ID} exists but its state is ${provider_state}, not ACTIVE. Undelete it with: gcloud iam workload-identity-pools providers undelete ${WIF_PROVIDER_ID} --workload-identity-pool=${WIF_POOL} --location=global --project=${PROJECT_ID}"
 else
-  retry "creating provider ${WIF_PROVIDER_ID}" gcloud iam workload-identity-pools providers create-oidc "$WIF_PROVIDER_ID" \
+  gcloud iam workload-identity-pools providers create-oidc "$WIF_PROVIDER_ID" \
     --workload-identity-pool="$WIF_POOL" \
     --location=global \
     --display-name="GitHub Actions (main)" \
     --issuer-uri="https://token.actions.githubusercontent.com" \
     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-    --attribute-condition="assertion.repository == '${GITHUB_REPO}' && assertion.ref == 'refs/heads/main'" \
+    --attribute-condition="$WIF_CONDITION" \
     --project="$PROJECT_ID" >/dev/null
   echo "created"
 fi
@@ -355,8 +362,11 @@ else
 fi
 
 step "Deploy access: update Cloud Run service ${SERVICE}"
-if ! gcloud run services describe "$SERVICE" \
-    --region="$REGION" --project="$PROJECT_ID" >/dev/null 2>&1; then
+# A plain assignment, so a real error (permissions, network) stops the script;
+# only an empty result means the service does not exist yet.
+svc_found="$(gcloud run services list --region="$REGION" --project="$PROJECT_ID" \
+  --filter="metadata.name=${SERVICE}" --format='value(metadata.name)')"
+if [[ -z "$svc_found" ]]; then
   echo "skipped: deploy with scripts/deploy.sh first, then rerun this script"
 elif [[ -n "$(gcloud run services get-iam-policy "$SERVICE" \
       --region="$REGION" --project="$PROJECT_ID" \
