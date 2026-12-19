@@ -37,7 +37,8 @@ _ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 def build_server(settings: Settings, schedule: ScheduleRepository, feed: RealtimeFeed, clock: Clock) -> MCPServer:
     """The MCP server with the five tools, over the given adapters."""
-    server = MCPServer(SERVER_NAME)
+    # Nothing to notify, and an open listen stream keeps a Cloud Run instance billed.
+    server = MCPServer(SERVER_NAME, subscriptions=False)
     stations = StationLookup(schedule, settings.station_aliases)
     services = Services(
         stations=stations,

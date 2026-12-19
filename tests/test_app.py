@@ -2,6 +2,8 @@ import logging
 
 import pytest
 from httpx import AsyncClient
+from mcp import types
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY
 from starlette.testclient import TestClient
 
 from commuter_mcp import app as app_module
@@ -155,3 +157,44 @@ def test_origin_is_checked_against_allowed_origins(allowed, status):
         r = c.post("/mcp", headers=HEADERS | {"Origin": "https://claude.ai"},
                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == status
+
+
+MODERN = "2026-07-28"
+
+
+def modern_post(client, request):
+    """POST an SDK-built request at protocol 2026-07-28, with the envelope the SDK's client stamps."""
+    data = request.model_dump(by_alias=True, mode="json", exclude_none=True)
+    data.update(jsonrpc="2.0", id=1)
+    data["params"] = {
+        **(data.get("params") or {}),
+        "_meta": {
+            PROTOCOL_VERSION_META_KEY: MODERN,
+            CLIENT_INFO_META_KEY: {"name": "test", "version": "0"},
+            CLIENT_CAPABILITIES_META_KEY: {},
+        },
+    }
+    headers = {**HEADERS, "MCP-Protocol-Version": MODERN, "Mcp-Method": data["method"]}
+    return client.stream("POST", "/mcp", headers=headers, json=data)
+
+
+def test_discover_advertises_no_list_changes(client):
+    with modern_post(client, types.DiscoverRequest(params=types.RequestParams())) as response:
+        assert response.status_code == 200
+        response.read()
+    capabilities = response.json()["result"]["capabilities"]
+    assert capabilities["tools"].get("listChanged") is False
+    assert capabilities.get("prompts", {}).get("listChanged", False) is False
+    assert capabilities.get("resources", {}).get("listChanged", False) is False
+    assert capabilities.get("resources", {}).get("subscribe", False) is False
+
+
+def test_subscriptions_listen_is_refused_at_once(client):
+    request = types.SubscriptionsListenRequest(
+        params=types.SubscriptionsListenRequestParams(notifications=types.SubscriptionFilter(tools_list_changed=True))
+    )
+    with modern_post(client, request) as response:
+        # Check the headers before reading the body, so an open event stream fails here instead of hanging.
+        assert response.headers["content-type"].startswith("application/json")
+        response.read()
+    assert response.json()["error"]["code"] == types.METHOD_NOT_FOUND
