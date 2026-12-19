@@ -31,6 +31,11 @@ async def test_line_parameter_resolves_ambiguity_and_includes_terminating_train(
     assert (t.line_id, t.terminates) == ("RED", True)
 
 
+async def test_line_given_with_extra_words():
+    t = (await svc().train_status("100", "CENTRAL", line="the Red Line train")).data["train"]
+    assert t.line_id == "RED"
+
+
 async def test_picks_next_run_once_todays_is_long_past():
     late = FixedClock(datetime(2027, 3, 10, 23, 0, tzinfo=TZ))
     assert (await svc(clock=late).train_status("101", "CENTRAL")).data["train"].service_date == date(2027, 3, 11)

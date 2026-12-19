@@ -147,3 +147,18 @@ def test_refuses_a_file_with_a_damaged_page_it_would_not_read_at_startup(schedul
     schedule_db.write_bytes(data)
     with pytest.raises(ScheduleUnreadable):
         SqliteScheduleRepository(schedule_db, TZ)
+
+
+def test_agency_names(repo):
+    assert repo.agency_names() == ("Riverbend Rail",)
+
+
+def test_a_schedule_built_before_agency_names_were_saved_has_none(schedule_db):
+    with closing(sqlite3.connect(schedule_db)) as con:
+        con.execute("DELETE FROM meta WHERE key='agency_names'")
+        con.commit()
+    repo = SqliteScheduleRepository(schedule_db, TZ)
+    try:
+        assert repo.agency_names() == ()
+    finally:
+        repo.close()

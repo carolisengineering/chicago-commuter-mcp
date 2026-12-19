@@ -25,3 +25,8 @@ async def test_limit_and_after_are_validated_by_the_server(registry):
                 {"station": "CENTRAL", "after": "5:40"}, {"station": "CENTRAL", "direction": "north"}):
         with pytest.raises(ToolError, match="validation error"):
             await server.call_tool("next_trains", bad)
+
+
+async def test_next_trains_accepts_a_line(registry):
+    env = await registry.call("next_trains", {"station": "CENTRAL", "line": "blue"})
+    assert env["data"]["departures"] and {d["line_id"] for d in env["data"]["departures"]} == {"BLUE"}
