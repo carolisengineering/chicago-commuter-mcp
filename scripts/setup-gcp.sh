@@ -2,7 +2,18 @@
 # One-time Google Cloud setup for the commuter MCP server.
 #
 # Creates (or confirms) the project, billing link, APIs, Artifact Registry
-# repository, service account, secret, secret access and monthly budget.
+# repository, its cleanup policy (keep the 2 newest images), the server service
+# account, the secret, that account's access to the secret only, the secret's
+# value, and a monthly budget.
+#
+# It also sets up GitHub Actions deploys with no stored key: a Workload Identity
+# pool "github" and OIDC provider "github-main" that accept only this repo's
+# main branch, and a deploy service account "commuter-mcp-deploy" with four
+# resource-level roles (registry writer, Cloud Run developer on the service,
+# service account user on the server account, and the sign-in binding). No
+# project-wide role, and no access to the secret. At the end it prints the
+# repository variables to set in GitHub (none is a credential).
+#
 # Safe to rerun: every step checks whether its resource exists first and
 # reports "created" or "already present".
 #
@@ -30,7 +41,15 @@ APIS=(
   artifactregistry.googleapis.com
   secretmanager.googleapis.com
   billingbudgets.googleapis.com
+  iamcredentials.googleapis.com
+  sts.googleapis.com
 )
+GITHUB_REPO="carolisengineering/chicago-commuter-mcp"
+WIF_POOL="github"
+WIF_PROVIDER_ID="github-main"
+DEPLOY_SA_NAME="commuter-mcp-deploy"
+DEPLOY_SA_EMAIL="${DEPLOY_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+SERVICE="commuter-mcp"
 
 usage() {
   echo "usage: scripts/setup-gcp.sh [--rotate-key]" >&2
@@ -54,7 +73,7 @@ retry() {
     if [[ "$attempt" -ge 6 ]]; then
       die "${what} failed after ${attempt} tries."
     fi
-    echo "${what} failed (try ${attempt} of 6); retrying in 10 s..."
+    echo "${what} failed (try ${attempt} of 6); retrying in 10 s..." >&2
     attempt=$((attempt + 1))
     sleep 10
   done
@@ -258,5 +277,139 @@ else
   echo "created"
 fi
 
+# --- GitHub sign-in (Workload Identity Federation) ---------------------------
+step "Project number"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --project="$PROJECT_ID" \
+  --format='value(projectNumber)')"
+[[ -n "$PROJECT_NUMBER" ]] || die "could not read the project number for ${PROJECT_ID}."
+echo "$PROJECT_NUMBER"
+
+step "Workload Identity pool ${WIF_POOL}"
+pool_state="$(gcloud iam workload-identity-pools describe "$WIF_POOL" \
+  --location=global --project="$PROJECT_ID" --format='value(state)' 2>/dev/null || true)"
+if [[ "$pool_state" == "ACTIVE" ]]; then
+  echo "already present"
+elif [[ -n "$pool_state" ]]; then
+  die "pool ${WIF_POOL} exists but its state is ${pool_state}, not ACTIVE. A deleted pool is kept for 30 days and blocks the name. Undelete it with: gcloud iam workload-identity-pools undelete ${WIF_POOL} --location=global --project=${PROJECT_ID}"
+else
+  retry "creating pool ${WIF_POOL}" gcloud iam workload-identity-pools create "$WIF_POOL" \
+    --location=global \
+    --display-name="GitHub Actions" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+
+step "Workload Identity provider ${WIF_PROVIDER_ID}"
+provider_state="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
+  --workload-identity-pool="$WIF_POOL" --location=global --project="$PROJECT_ID" \
+  --format='value(state)' 2>/dev/null || true)"
+if [[ "$provider_state" == "ACTIVE" ]]; then
+  echo "already present"
+elif [[ -n "$provider_state" ]]; then
+  die "provider ${WIF_PROVIDER_ID} exists but its state is ${provider_state}, not ACTIVE. Undelete it with: gcloud iam workload-identity-pools providers undelete ${WIF_PROVIDER_ID} --workload-identity-pool=${WIF_POOL} --location=global --project=${PROJECT_ID}"
+else
+  retry "creating provider ${WIF_PROVIDER_ID}" gcloud iam workload-identity-pools providers create-oidc "$WIF_PROVIDER_ID" \
+    --workload-identity-pool="$WIF_POOL" \
+    --location=global \
+    --display-name="GitHub Actions (main)" \
+    --issuer-uri="https://token.actions.githubusercontent.com" \
+    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+    --attribute-condition="assertion.repository == '${GITHUB_REPO}' && assertion.ref == 'refs/heads/main'" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+WIF_PROVIDER="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER_ID" \
+  --workload-identity-pool="$WIF_POOL" --location=global --project="$PROJECT_ID" \
+  --format='value(name)')"
+[[ "$WIF_PROVIDER" == "projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL}/providers/${WIF_PROVIDER_ID}" ]] \
+  || die "unexpected provider name: ${WIF_PROVIDER}"
+
+step "Deploy service account ${DEPLOY_SA_EMAIL}"
+if gcloud iam service-accounts describe "$DEPLOY_SA_EMAIL" \
+    --project="$PROJECT_ID" >/dev/null 2>&1; then
+  echo "already present"
+else
+  gcloud iam service-accounts create "$DEPLOY_SA_NAME" \
+    --display-name="Commuter MCP deploy (GitHub Actions)" \
+    --project="$PROJECT_ID"
+  echo "created"
+fi
+
+DEPLOY_MEMBER="serviceAccount:${DEPLOY_SA_EMAIL}"
+GITHUB_MEMBER="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL}/attribute.repository/${GITHUB_REPO}"
+
+step "Deploy access: push images to ${REPO}"
+if [[ -n "$(gcloud artifacts repositories get-iam-policy "$REPO" \
+      --location="$REGION" --project="$PROJECT_ID" \
+      --flatten='bindings[].members' \
+      --filter="bindings.role=roles/artifactregistry.writer AND bindings.members='${DEPLOY_MEMBER}'" \
+      --format='value(bindings.members)')" ]]; then
+  echo "already present"
+else
+  retry "granting registry write" gcloud artifacts repositories add-iam-policy-binding "$REPO" \
+    --location="$REGION" \
+    --member="$DEPLOY_MEMBER" \
+    --role="roles/artifactregistry.writer" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+
+step "Deploy access: update Cloud Run service ${SERVICE}"
+if ! gcloud run services describe "$SERVICE" \
+    --region="$REGION" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  echo "skipped: deploy with scripts/deploy.sh first, then rerun this script"
+elif [[ -n "$(gcloud run services get-iam-policy "$SERVICE" \
+      --region="$REGION" --project="$PROJECT_ID" \
+      --flatten='bindings[].members' \
+      --filter="bindings.role=roles/run.developer AND bindings.members='${DEPLOY_MEMBER}'" \
+      --format='value(bindings.members)')" ]]; then
+  echo "already present"
+else
+  retry "granting Cloud Run developer" gcloud run services add-iam-policy-binding "$SERVICE" \
+    --region="$REGION" \
+    --member="$DEPLOY_MEMBER" \
+    --role="roles/run.developer" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+
+step "Deploy access: run as ${SA_NAME}"
+if [[ -n "$(gcloud iam service-accounts get-iam-policy "$SA_EMAIL" \
+      --project="$PROJECT_ID" \
+      --flatten='bindings[].members' \
+      --filter="bindings.role=roles/iam.serviceAccountUser AND bindings.members='${DEPLOY_MEMBER}'" \
+      --format='value(bindings.members)')" ]]; then
+  echo "already present"
+else
+  retry "granting service account user" gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+    --member="$DEPLOY_MEMBER" \
+    --role="roles/iam.serviceAccountUser" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+
+step "Deploy access: let ${GITHUB_REPO} act as ${DEPLOY_SA_NAME}"
+if [[ -n "$(gcloud iam service-accounts get-iam-policy "$DEPLOY_SA_EMAIL" \
+      --project="$PROJECT_ID" \
+      --flatten='bindings[].members' \
+      --filter="bindings.role=roles/iam.workloadIdentityUser AND bindings.members='${GITHUB_MEMBER}'" \
+      --format='value(bindings.members)')" ]]; then
+  echo "already present"
+else
+  retry "granting GitHub sign-in" gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA_EMAIL" \
+    --member="$GITHUB_MEMBER" \
+    --role="roles/iam.workloadIdentityUser" \
+    --project="$PROJECT_ID" >/dev/null
+  echo "created"
+fi
+
 echo
 echo "Setup complete for project ${PROJECT_ID}."
+echo
+echo "Repository variables for GitHub Actions (none is a credential):"
+echo "  GCP_PROJECT_ID=${PROJECT_ID}"
+echo "  GCP_PROJECT_NUMBER=${PROJECT_NUMBER}"
+echo "  WIF_PROVIDER=${WIF_PROVIDER}"
+echo "  DEPLOY_SERVICE_ACCOUNT=${DEPLOY_SA_EMAIL}"
+echo "  SCHEDULE_ZIP_URL (from .env)"
+echo "  SCHEDULE_PUBLISHED_URL (from .env)"
