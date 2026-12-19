@@ -30,9 +30,9 @@ SCHEDULE_PATH = "/app/data/schedule.db"
 
 
 def cloud_run_env(dotenv: Mapping[str, str | None], allowed_hosts: str) -> dict[str, str]:
-    missing = [key for key in REQUIRED if dotenv.get(key) is None]
+    missing = [key for key in REQUIRED if not (dotenv.get(key) or "").strip()]
     if missing:
-        raise ValueError(f"missing from .env: {', '.join(missing)}")
+        raise ValueError(f"missing or blank: {', '.join(missing)}")
     env = {key: dotenv[key] for key in REQUIRED}
     for key in OPTIONAL_PRESENT:
         if dotenv.get(key) is not None:
@@ -61,8 +61,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     # Mode 600 from creation, and never over an existing file.
     fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as out:
-        json.dump(env, out)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(env, out, ensure_ascii=False)
     return 0
 
 
