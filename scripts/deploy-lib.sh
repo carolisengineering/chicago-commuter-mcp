@@ -25,7 +25,7 @@ push_image() {
   local project_id="${1:?push_image needs a project id}" tag="${2:?push_image needs a tag}"
   local image="${REGISTRY_HOST}/${project_id}/${REPO}/${IMAGE_NAME}:${tag}"
   gcloud auth configure-docker "$REGISTRY_HOST" --quiet >&2 || return 1
-  docker buildx build --platform linux/amd64 --push -t "$image" . >&2 || return 1
+  docker buildx build --platform linux/amd64 --provenance=false --push -t "$image" . >&2 || return 1
   echo "$image"
 }
 

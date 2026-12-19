@@ -80,7 +80,7 @@ def test_push_image_prints_only_the_reference(fake_bin, tmp_path):
     assert result.returncode == 0
     assert result.stdout == "us-central1-docker.pkg.dev/my-project/commuter-mcp/server:abc-20261218-0900\n"
     log = (tmp_path / "log").read_text()
-    assert "buildx build --platform linux/amd64 --push" in log
+    assert "buildx build --platform linux/amd64 --provenance=false --push" in log
 
 
 def test_service_host():
