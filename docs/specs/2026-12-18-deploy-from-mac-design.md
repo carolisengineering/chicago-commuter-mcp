@@ -1,6 +1,6 @@
 # Deploy from the Mac: Design
 
-**Status:** draft, December 18, 2026.
+**Status:** approved December 18, 2026. Plan: `docs/plans/2026-12-18-commuter-mcp-7-deploy-from-mac.md`.
 
 **Builds on:** `docs/design.md`, sections 3 (Architecture), 6 (Static schedule pipeline), 10 (Claude connector compatibility) and 11 (Secrets and config). Those sections still hold. This document decides what they left open for a first, manual deploy.
 
