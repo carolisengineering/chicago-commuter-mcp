@@ -63,10 +63,11 @@ cd "$(dirname "$0")/.."
 # --- Guard: deploy from a clean main that matches origin/main -------------------
 step "Checking the branch"
 git fetch origin main
+GIT_STATUS="$(git status --porcelain)"  # its own line, so a git failure stops the script
 GUARD_PASSES=1
 if [[ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]]; then
   GUARD_PASSES=0
-elif [[ -n "$(git status --porcelain)" ]]; then
+elif [[ -n "$GIT_STATUS" ]]; then
   GUARD_PASSES=0
 elif [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
   GUARD_PASSES=0
