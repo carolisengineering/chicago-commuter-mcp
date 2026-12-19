@@ -279,7 +279,7 @@ Transport and auth are as in Architecture.
 
 - **Return 404 for every `/.well-known/*` path,** including path-specific ones like `/.well-known/oauth-protected-resource/mcp`. A 401 there makes claude.ai try OAuth sign-up and fail with "Couldn't register." The app's own catch-all route answers every method on these paths with 404 and an empty body. It sits before the MCP mount, so it wins whatever the SDK does in a later version. A test covers it.
 - **Host header:** the SDK rejects requests whose `Host` header is not on its allow-list, with status 421. The default list covers only local addresses, so the Cloud Run host name must be added through config or every request from Claude fails.
-- **Origin policy:** DNS-rebinding protection allows only the configured hosts and no origins, so a request carrying an `Origin` header gets 403. The MCP Inspector must connect through its proxy, not browser-direct. Whether claude.ai's backend sends `Origin` is checked in the deploy plan's connection test; if it does, list that origin rather than turning protection off.
+- **Origin policy:** DNS-rebinding protection allows only the configured hosts and the origins in `ALLOWED_ORIGINS` (none by default), so a request carrying an `Origin` header gets 403. The MCP Inspector must connect through its proxy, not browser-direct. Whether claude.ai's backend sends `Origin` is checked in the deploy plan's connection test; if it does, list that origin in `ALLOWED_ORIGINS` rather than turning protection off.
 - **Two error shapes:** domain errors (`not_found`, `ambiguous`, `unavailable`) return the full envelope as a normal result (`isError: false`). Invalid arguments rejected by the SDK's schema validation, and unexpected server errors, return an MCP error result (`isError: true`) with no envelope; an unexpected error's text is not sent to the client.
 - **Transport:** stateless, with JSON responses. The local run command is `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
 - **TLS:** use Cloud Run's default `run.app` URL, which has a complete, publicly trusted certificate chain.
@@ -301,6 +301,7 @@ All settings are environment variables, read once at startup into a single typed
 | Maximum age of a last good realtime entry | Environment variable, default 5 minutes |
 | Schedule data location | Environment variable (path in the image) |
 | Allowed host names | Environment variable; a comma-separated list that must include the Cloud Run host name |
+| Allowed origins | Environment variable; comma-separated, default none |
 | Station aliases | Environment variable `STATION_ALIASES`; `name=STATION_ID` pairs separated by commas, for names riders use that are not part of a station's name. Default none |
 | Schedule download URLs | Environment variables, read only by the schedule builder |
 | Pipeline access to Google Cloud | Workload Identity Federation from GitHub Actions; no stored key |

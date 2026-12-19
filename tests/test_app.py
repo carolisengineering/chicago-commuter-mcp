@@ -15,7 +15,7 @@ HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "app
 
 @pytest.fixture
 def client():
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"])
+    settings = Settings(_env_file=None, **BASE)
     app = create_app(settings, schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
     with TestClient(app) as c:
         yield c
@@ -117,7 +117,7 @@ def recording(monkeypatch):
 
 
 def test_built_adapters_are_closed_at_shutdown(recording, schedule_db):
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"], schedule_path=schedule_db)
+    settings = Settings(_env_file=None, **BASE, schedule_path=schedule_db)
     with TestClient(create_app(settings, clock=FixedClock())) as c:
         assert rpc(c, "tools/list").status_code == 200
         [http_client] = _RecordingClient.made
@@ -140,8 +140,18 @@ class _ClosableSchedule(InMemorySchedule):
 
 def test_overrides_are_left_open_at_shutdown(recording):
     schedule = _ClosableSchedule()
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"])
+    settings = Settings(_env_file=None, **BASE)
     with TestClient(create_app(settings, schedule=schedule, feed=sample_feed(), clock=FixedClock())) as c:
         assert rpc(c, "tools/list").status_code == 200
     assert not schedule.closed
     assert _RecordingClient.made == []  # with the feed passed in, no HTTP client is built
+
+
+@pytest.mark.parametrize("allowed, status", [([], 403), (["https://claude.ai"], 200)])
+def test_origin_is_checked_against_allowed_origins(allowed, status):
+    settings = Settings(_env_file=None, **(BASE | {"allowed_origins": allowed}))
+    app = create_app(settings, schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
+    with TestClient(app) as c:
+        r = c.post("/mcp", headers=HEADERS | {"Origin": "https://claude.ai"},
+                   json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == status

@@ -92,7 +92,7 @@ def create_app(
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=settings.allowed_hosts,
-            allowed_origins=[],
+            allowed_origins=settings.allowed_origins,
         ),
     )
 

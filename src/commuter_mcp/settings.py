@@ -64,7 +64,8 @@ class Settings(AgencySettings):
     realtime_max_stale_seconds: int = Field(default=300, ge=0)
 
     schedule_path: Path = Path("data/schedule.db")
-    allowed_hosts: Annotated[list[str], NoDecode] = ["localhost:8080", "127.0.0.1:8080"]
+    allowed_hosts: Annotated[list[str], NoDecode]
+    allowed_origins: Annotated[list[str], NoDecode] = []
     # Other names riders use for a station, as "name=STATION_ID, name=STATION_ID".
     station_aliases: Annotated[dict[str, str], NoDecode] = {}
 
@@ -84,9 +85,9 @@ class Settings(AgencySettings):
             raise ValueError("disclaimer must not be blank")
         return value
 
-    @field_validator("allowed_hosts", mode="before")
+    @field_validator("allowed_hosts", "allowed_origins", mode="before")
     @classmethod
-    def _split_hosts(cls, value: object) -> object:
+    def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
             if value.strip().startswith("["):
                 return json.loads(value)  # the JSON list form, such as ["a.example", "b.example"]
