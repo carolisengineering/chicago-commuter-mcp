@@ -1,0 +1,69 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 1,5,9,13,17,21 * * *"
+  workflow_dispatch:
+    inputs:
+      accept_smaller_schedule:
+        description: "Accept a schedule much smaller than the last one (see docs/deploy.md)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.13"
+      - run: uv sync --frozen
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Warn when the deploy timer is about to turn off
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTICE="$(uv run python scripts/deploy_steps.py keepalive --last-change "$(git log -1 --format=%cI)")"
+          if [[ -n "$NOTICE" ]]; then
+            open="$(gh issue list --state open --search 'in:title "Deploy timer turns off soon"')"
+            if [[ -z "$open" ]]; then
+              gh issue create --title "Deploy timer turns off soon" --body "$NOTICE"
+            fi
+          fi
+      - name: Deploy
+        env:
+          ACCEPT_SMALLER: ${{ inputs.accept_smaller_schedule }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
+          SCHEDULE_ZIP_URL: ${{ vars.SCHEDULE_ZIP_URL }}
+          SCHEDULE_PUBLISHED_URL: ${{ vars.SCHEDULE_PUBLISHED_URL }}
+        run: scripts/ci-deploy.sh

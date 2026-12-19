@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Deploy from GitHub Actions. Environment: GITHUB_EVENT_NAME, GITHUB_SHA, ACCEPT_SMALLER,
+# GCP_PROJECT_ID, GCP_PROJECT_NUMBER, SCHEDULE_ZIP_URL, SCHEDULE_PUBLISHED_URL.
+# Updates only the image and labels; Cloud Run keeps the settings from the last scripts/deploy.sh.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/deploy-lib.sh
+source scripts/deploy-lib.sh
+
+for name in GITHUB_EVENT_NAME GITHUB_SHA GCP_PROJECT_ID GCP_PROJECT_NUMBER SCHEDULE_ZIP_URL SCHEDULE_PUBLISHED_URL; do
+  if [[ -z "${!name:-}" ]]; then
+    echo "error: ${name} is not set." >&2
+    exit 1
+  fi
+done
+
+export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT_ID"
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+export CLOUDSDK_CORE_LOG_HTTP=false
+
+# Temporary files stay out of the checkout: a stray file would make the image tag "-dirty".
+WORK_DIR="$(mktemp -d)"
+CONTAINER=""
+cleanup() {
+  if [[ -n "$CONTAINER" ]]; then
+    docker rm "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+# 1. The service must exist (the first deploy is done by hand with scripts/deploy.sh).
+svc="$(gcloud run services list --region "$REGION" --filter="metadata.name=${SERVICE}" --format='value(metadata.name)')"
+if [[ -z "$svc" ]]; then
+  echo "Run scripts/deploy.sh first." >&2
+  exit 1
+fi
+# service.json holds the live settings, so it is never printed.
+gcloud run services describe "$SERVICE" --region "$REGION" --format=json >"${WORK_DIR}/service.json"
+
+# 2. A timer run deploys only when the schedule or the commit changed.
+if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+  curl -fsS --max-time 60 "$SCHEDULE_PUBLISHED_URL" >"${WORK_DIR}/published.txt"
+  decision="$(uv run python scripts/deploy_steps.py decide \
+    --published-file "${WORK_DIR}/published.txt" \
+    --service-json "${WORK_DIR}/service.json" \
+    --commit "$GITHUB_SHA")"
+  if [[ "$decision" == "skip" ]]; then
+    echo "Schedule and commit unchanged; nothing to deploy."
+    exit 0
+  fi
+fi
+
+# 3. Fetch the live schedule from the running image, as the builder's previous schedule.
+mkdir -p data
+LIVE_IMAGE="$(uv run python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["spec"]["template"]["spec"]["containers"][0]["image"])' "${WORK_DIR}/service.json")"
+if ! docker pull "$LIVE_IMAGE" >&2; then
+  echo "live image not in the registry; run scripts/deploy.sh" >&2
+  exit 1
+fi
+CONTAINER="$(docker create "$LIVE_IMAGE")"
+docker cp "${CONTAINER}:/app/data/schedule.db" data/schedule.db
+docker rm "$CONTAINER" >/dev/null
+CONTAINER=""
+
+# 4. Build the new schedule.
+BUILD_ARGS=(--out data/schedule.db)
+if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${ACCEPT_SMALLER:-}" == "true" ]]; then
+  BUILD_ARGS+=(--accept-smaller)
+fi
+uv run python -m commuter_mcp.schedule.build "${BUILD_ARGS[@]}"
+
+# 5. Push and deploy. Labels come first so a labels failure pushes no image.
+LABELS="$(uv run python scripts/deploy_steps.py labels --schedule data/schedule.db --commit "$GITHUB_SHA")"
+TAG="$(image_tag)"
+IMAGE="$(push_image "$GCP_PROJECT_ID" "$TAG")"
+gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --update-labels "$LABELS"
+serve_all_traffic
+check_live "$(service_host "$GCP_PROJECT_NUMBER")"
