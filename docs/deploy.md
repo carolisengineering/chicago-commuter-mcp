@@ -15,7 +15,7 @@ Main is what's live. GitHub Actions deploys main automatically (see "What runs a
 Run `scripts/setup-gcp.sh`. It skips anything that already exists, so it is safe to rerun. It creates or checks:
 
 - the project, linked to the billing account;
-- five APIs: Cloud Run, IAM, Artifact Registry, Secret Manager and the billing budget API;
+- seven APIs: Cloud Run, IAM, Artifact Registry, Secret Manager, the billing budget API, IAM Service Account Credentials and Security Token Service (the last two are for the GitHub sign-in);
 - a Docker registry, with a cleanup policy that keeps the 2 newest images (so the previous one stays for rollback) and runs about daily;
 - a service account for the server;
 - the secret holding the feed key, access granted to that service account only;
@@ -43,9 +43,11 @@ The script ends by printing the connector URL.
 
 `.github/workflows/deploy.yml` deploys main:
 
-- on every push to main, after the tests pass (through `test.yml`);
+- on every push to main;
 - on a timer, `30 1,5,9,13,17,21 * * *` UTC: 09:30 UTC is the daily run after the 3:00 AM Central schedule publish, and the rest are every 4 hours;
 - from the Run workflow button.
+
+Every deploy run (push, timer or manual) runs the tests first, through `test.yml`, and deploys only if they pass.
 
 `test.yml` runs on every pull request. Deploy runs never overlap (concurrency group `deploy`). GitHub keeps only one waiting run per group, so a newer run replaces a waiting one. If a waiting manual run with the box checked is replaced, run it again.
 
@@ -68,7 +70,7 @@ Open the Actions tab, choose Deploy, then Run workflow. Or run `gh workflow run 
 GitHub emails the person who triggered the run. For timer runs, that is the person who last edited the schedule line. Open the run and see which step failed:
 
 - **Tests:** a test failed. Nothing was deployed.
-- **Authenticate:** the sign-in was refused. Check that the repository variables are set and that `scripts/setup-gcp.sh` ran (see "One-time setup").
+- **The Google sign-in step (google-github-actions/auth):** the sign-in was refused. Check that the repository variables are set and that `scripts/setup-gcp.sh` ran (see "One-time setup").
 - **Deploy:** read the last lines of the log. Common messages: "Run scripts/deploy.sh first." (no service yet), "live image not in the registry; run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), and a failed five-tool check after the deploy.
 
 ## When the schedule shrinks sharply
@@ -102,7 +104,7 @@ For an emergency, list revisions with `gcloud run revisions list --service commu
 
 `gcloud run services update-traffic commuter-mcp --region us-central1 --project chicago-commuter-mcp --to-revisions <revision>=100`
 
-This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again (and that can happen within 4 hours). To hold a rollback, revert on main. The registry keeps only the 2 newest images, which limits how far back a revision's image still exists.
+This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again. A timer run deploys only when the schedule's published time or the commit differs from the live service's labels, and pinning traffic changes neither. So a pin lasts until the next push to main, the next new schedule publish, or a manual run, whichever comes first. To hold a rollback, revert on main. The registry keeps only the 2 newest images, which limits how far back a revision's image still exists.
 
 ## Checking
 
