@@ -222,6 +222,11 @@ else
   # Count bytes only; the value itself is never held or shown.
   key_bytes="$( { grep '^FEED_API_KEY=' .env || true; } | cut -d= -f2- | tr -d '\n' | wc -c | tr -d ' ')"
   [[ "$key_bytes" -gt 0 ]] || die "FEED_API_KEY in .env is empty."
+  # Counts only; the value is never held or shown. A quote would be kept literally upstream.
+  key_quoted="$( { grep '^FEED_API_KEY=' .env || true; } | grep -c "^FEED_API_KEY=[\"']" || true)"
+  [[ "$key_quoted" -eq 0 ]] || die "FEED_API_KEY in .env must be unquoted."
+  key_cr="$( { grep '^FEED_API_KEY=' .env || true; } | tr -cd '\r' | wc -c | tr -d ' ')"
+  [[ "$key_cr" -eq 0 ]] || die "FEED_API_KEY line in .env has a carriage return (Windows line ending)."
   grep '^FEED_API_KEY=' .env | cut -d= -f2- | tr -d '\n' \
     | gcloud secrets versions add "$SECRET" --data-file=- --project="$PROJECT_ID" >/dev/null
   echo "created (new version uploaded)"
