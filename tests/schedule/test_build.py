@@ -221,3 +221,19 @@ def test_main_without_schedule_urls_says_so_and_returns_2(tmp_path, monkeypatch,
         monkeypatch.delenv(name, raising=False)
     assert main(["--out", str(tmp_path / "s.db")]) == 2
     assert "SCHEDULE_ZIP_URL" in capsys.readouterr().err
+
+
+def test_meta_records_the_agency_names(schedule_db):
+    meta = dict(_rows(schedule_db, "SELECT key, value FROM meta"))
+    assert meta["agency_names"] == "Riverbend Rail"
+
+
+def test_a_schedule_without_an_agency_file_records_no_agency_names(tmp_path):
+    source = write_gtfs_zip(tmp_path / "full.zip")
+    bare = tmp_path / "bare.zip"
+    with zipfile.ZipFile(source) as full, zipfile.ZipFile(bare, "w") as target:
+        for name in full.namelist():
+            if name != "agency.txt":
+                target.writestr(name, full.read(name))
+    build_schedule(bare, PUBLISHED, tmp_path / "bare.db")
+    assert "agency_names" not in dict(_rows(tmp_path / "bare.db", "SELECT key, value FROM meta"))

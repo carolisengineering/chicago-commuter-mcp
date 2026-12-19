@@ -107,7 +107,9 @@ class InMemorySchedule:
         calendar: ServiceCalendar,
         trips: Sequence[TripTemplate],
         published: datetime = PUBLISHED,
+        agency_names: Sequence[str] = (),
     ) -> None:
+        self._agency_names = tuple(agency_names)
         self._stations = tuple(stations)
         self._lines = tuple(lines)
         self._calendar = calendar
@@ -119,6 +121,9 @@ class InMemorySchedule:
 
     def lines(self) -> Sequence[Line]:
         return self._lines
+
+    def agency_names(self) -> Sequence[str]:
+        return self._agency_names
 
     def calendar(self) -> ServiceCalendar:
         return self._calendar

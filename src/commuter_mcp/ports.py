@@ -39,6 +39,10 @@ class ScheduleRepository(Protocol):
 
     def lines(self) -> Sequence[Line]: ...
 
+    def agency_names(self) -> Sequence[str]:
+        """Names of the agencies the schedule covers; empty when it doesn't say."""
+        ...
+
     def calendar(self) -> ServiceCalendar: ...
 
     def departures(

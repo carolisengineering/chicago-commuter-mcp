@@ -54,6 +54,7 @@ class SqliteScheduleRepository:
             self._stamp = SourceStamp("schedule", published)
             self._stations = self._load_stations()
             self._lines = tuple(Line(*row) for row in self._con.execute("SELECT id, name FROM lines ORDER BY rowid"))
+            self._agency_names = tuple(meta.get("agency_names", "").splitlines())
             self._calendar = self._load_calendar()
         except (sqlite3.Error, KeyError, ValueError) as error:
             raise ScheduleUnreadable(f"The schedule file at {path} is damaged: {error}") from error
@@ -89,6 +90,9 @@ class SqliteScheduleRepository:
 
     def lines(self) -> Sequence[Line]:
         return self._lines
+
+    def agency_names(self) -> Sequence[str]:
+        return self._agency_names
 
     def calendar(self) -> ServiceCalendar:
         return self._calendar

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -71,26 +71,43 @@ def _line_words(text: str) -> tuple[str, ...]:
     return tuple(_NOT_LETTER_OR_DIGIT.sub(" ", text.casefold()).split())
 
 
-def _is_exactly(query: tuple[str, ...], line: Line) -> bool:
+type _Words = tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _LineWords:
+    """A line with the words of its ID and name, as the matching compares them."""
+
+    line: Line
+    id_words: _Words
+    name_words: _Words
+
+    @classmethod
+    def of(cls, line: Line, ignored: frozenset[str]) -> "_LineWords":
+        name_words = _line_words(line.name)
+        return cls(line, _line_words(line.id), tuple(w for w in name_words if w not in ignored) or name_words)
+
+
+def _is_exactly(query: _Words, line: _LineWords) -> bool:
     """The line's ID or name, compared word for word or with the spaces taken out ("mdn" for "MD-N")."""
     return any(
         wanted == words or "".join(wanted) == "".join(words)
         for wanted in {query, _meaningful(query)}
-        for words in _id_and_name(line)
+        for words in (line.id_words, line.name_words)
     )
 
 
-def _contains(query: tuple[str, ...], line: Line) -> bool:
+def _contains(query: _Words, line: _LineWords) -> bool:
     """The words of the line's ID or name appear in the query in order, with other words allowed."""
-    return any(_appear_in_order(words, query) for words in _id_and_name(line))
+    return any(_appear_in_order(words, query) for words in (line.id_words, line.name_words))
 
 
-def _has_whole_words_of(query: tuple[str, ...], line: Line) -> bool:
+def _has_whole_words_of(query: _Words, line: _LineWords) -> bool:
     """Each query word is one of the line's ID words, or one of its name's words in order ("PR North")."""
     return _words_fit(query, line, lambda wanted, word: wanted == word)
 
 
-def _starts_words_of(query: tuple[str, ...], line: Line) -> bool:
+def _starts_words_of(query: _Words, line: _LineWords) -> bool:
     """Each query word is one of the line's ID words, or starts one of its name's words in order ("milw north").
 
     A single letter only starts a word when it is the whole word, so "e" alone picks nothing.
@@ -98,29 +115,26 @@ def _starts_words_of(query: tuple[str, ...], line: Line) -> bool:
     return _words_fit(query, line, lambda wanted, word: word == wanted or (len(wanted) > 1 and word.startswith(wanted)))
 
 
-def _words_fit(query: tuple[str, ...], line: Line, fits: Callable[[str, str], bool]) -> bool:
-    id_words = set(_line_words(line.id))
-    remaining = iter(_line_words(line.name))
-    return all(wanted in id_words or any(fits(wanted, word) for word in remaining) for wanted in _meaningful(query))
+def _words_fit(query: _Words, line: _LineWords, fits: Callable[[str, str], bool]) -> bool:
+    remaining = iter(line.name_words)
+    return all(
+        wanted in line.id_words or any(fits(wanted, word) for word in remaining) for wanted in _meaningful(query)
+    )
 
 
-def _meaningful(query: tuple[str, ...]) -> tuple[str, ...]:
+def _meaningful(query: _Words) -> _Words:
     """The query without filler words, unless filler is all it has."""
     return tuple(word for word in query if word not in _FILLER_WORDS) or query
 
 
-def _id_and_name(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return _line_words(line.id), _line_words(line.name)
-
-
-def _appear_in_order(wanted: tuple[str, ...], words: tuple[str, ...]) -> bool:
+def _appear_in_order(wanted: _Words, words: _Words) -> bool:
     remaining = iter(words)
     return bool(wanted) and all(word in remaining for word in wanted)
 
 
-def _join_split_words(query: tuple[str, ...], lines: Sequence[Line]) -> tuple[str, ...]:
+def _join_split_words(query: _Words, lines: Sequence[_LineWords]) -> _Words:
     """Join two neighboring words where together they make a word of some line's name ("north west")."""
-    name_words = {word for line in lines for word in _line_words(line.name)}
+    name_words = {word for line in lines for word in line.name_words}
     joined: list[str] = []
     for word in query:
         if joined and joined[-1] + word in name_words:
@@ -133,7 +147,7 @@ def _join_split_words(query: tuple[str, ...], lines: Sequence[Line]) -> tuple[st
 # Looser tiers are tried only when stricter ones match nothing, so an exact name never ties with a longer one.
 # A tier that doesn't settle picks a line only when it finds exactly one; otherwise the next tier decides,
 # so "PR North" means Prairie North while "north" alone still lists every line it could mean.
-_LINE_MATCH_TIERS: tuple[tuple[Callable[[tuple[str, ...], Line], bool], bool], ...] = (
+_LINE_MATCH_TIERS: tuple[tuple[Callable[[_Words, _LineWords], bool], bool], ...] = (
     (_is_exactly, True),
     (_contains, True),
     (_has_whole_words_of, False),
@@ -144,13 +158,16 @@ _LINE_MATCH_TIERS: tuple[tuple[Callable[[tuple[str, ...], Line], bool], bool], .
 def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
     """The one line the text means, by ID, by name, or by the start of each word of the name.
 
-    Raises Ambiguous listing the line IDs when a phrase fits more than one line, and NotFound
-    listing every line ID when nothing fits or the text is blank.
+    Words of the agency's name are ignored, in the text and in line names, so the agency's name
+    alone never picks one of its lines. Raises Ambiguous listing the line IDs when a phrase fits
+    more than one line, and NotFound listing every line ID when nothing fits or the text is blank.
     """
     lines = schedule.lines()
-    query = _join_split_words(_line_words(text), lines)
+    ignored = frozenset(word for name in schedule.agency_names() for word in _line_words(name))
+    named = [_LineWords.of(line, ignored) for line in lines]
+    query = _join_split_words(tuple(w for w in _line_words(text) if w not in ignored), named)
     for fits, settles in _LINE_MATCH_TIERS if query else ():
-        found = [line for line in lines if fits(query, line)]
+        found = [candidate.line for candidate in named if fits(query, candidate)]
         if len(found) == 1:
             return found[0]
         if found and settles:

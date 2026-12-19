@@ -16,6 +16,7 @@ CREATE INDEX departures_by_station ON departures (station_id, service_id);
 CREATE INDEX departures_by_trip ON departures (trip_id);
 CREATE INDEX departures_by_train ON departures (train_number);
 """
-# meta holds schema_version and published_at (ISO 8601 with offset).
+# meta holds schema_version and published_at (ISO 8601 with offset), and agency_names (one per line)
+# when the schedule's agency.txt names any. A file without agency_names is still read.
 # services.weekdays lists the weekdays a service runs, Monday as 0, such as "01234".
 # Dates are ISO 8601 (YYYY-MM-DD). departure_time is a GTFS time and may pass 24:00:00.

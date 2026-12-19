@@ -221,6 +221,13 @@ def build_schedule(zip_path: Path, published_at: datetime, out_path: Path) -> Bu
             )
             with zipfile.ZipFile(zip_path) as archive:
                 skipped = _load(archive, con)
+                agency_names = [
+                    row["agency_name"]
+                    for _, row in _rows(archive, "agency.txt", ("agency_name",), required=False)
+                    if row["agency_name"]
+                ]
+            if agency_names:
+                con.execute("INSERT INTO meta VALUES ('agency_names', ?)", ("\n".join(agency_names),))
             summary = _summarize(con, skipped)
             con.commit()
         finally:

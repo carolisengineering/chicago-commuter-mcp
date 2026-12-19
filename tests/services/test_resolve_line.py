@@ -12,7 +12,9 @@ LINES = (
     Line("PR-N", "Prairie North"),
     Line("PR-NW", "Prairie Northwest"),
     Line("HX", "Harbor Express"),
+    Line("CE", "Coastal Electric"),  # its name starts with the agency's name
 )
+AGENCY = "Coastal Rail"
 
 
 class Lines:
@@ -23,6 +25,9 @@ class Lines:
 
     def stamp(self):
         return SourceStamp("schedule", NOW)
+
+    def agency_names(self):
+        return (AGENCY,)
 
 
 @pytest.mark.parametrize(
@@ -94,3 +99,24 @@ def test_a_shared_id_word_alone_is_ambiguous(text, ids):
 def test_a_single_letter_does_not_pick_a_line_by_the_start_of_its_name():
     with pytest.raises(NotFound):
         resolve_line(Lines(), "h")
+
+
+@pytest.mark.parametrize(
+    "text, line_id",
+    [
+        ("Coastal Electric", "CE"),
+        ("Coastal Electric District", "CE"),
+        ("electric", "CE"),
+        ("Coastal Harbor Express", "HX"),
+        ("coastal rail harb", "HX"),
+    ],
+)
+def test_the_agency_name_is_ignored_around_a_line(text, line_id):
+    assert resolve_line(Lines(), text).id == line_id
+
+
+@pytest.mark.parametrize("text", ["Coastal", "coastal rail", "Coastal line", "the Coastal trains"])
+def test_the_agency_name_alone_picks_no_line(text):
+    with pytest.raises(NotFound) as e:
+        resolve_line(Lines(), text)
+    assert set(e.value.candidates) == {line.id for line in LINES}
