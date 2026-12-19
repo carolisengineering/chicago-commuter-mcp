@@ -275,8 +275,23 @@ def _existing_summary(path: Path) -> BuildSummary | None:
         return None
 
 
-def install_schedule(zip_path: Path, published_at: datetime, out_path: Path, today: date) -> BuildSummary:
+def skipped_comparison_note(summary: BuildSummary, previous: BuildSummary | None) -> str:
+    """One line saying the comparison with the previous build was skipped, with the counts it would have used."""
+    start = "Comparison with the previous build skipped (--accept-smaller): "
+    if previous is None:
+        return start + "there was no previous build."
+    return (
+        f"{start}{summary.stations} stations (was {previous.stations}), "
+        f"{summary.departures} departures (was {previous.departures})."
+    )
+
+
+def install_schedule(
+    zip_path: Path, published_at: datetime, out_path: Path, today: date, accept_smaller: bool = False
+) -> BuildSummary:
     """Build a candidate beside `out_path`, check it against today and the file in use, then swap it in.
+
+    With `accept_smaller`, only the comparison with the file in use is skipped; every other check still runs.
 
     Raises ScheduleRejected, leaving the file in use untouched, when the candidate fails a check.
     """
@@ -284,7 +299,7 @@ def install_schedule(zip_path: Path, published_at: datetime, out_path: Path, tod
     candidate = out_path.with_name(out_path.name + ".candidate")
     try:
         summary = build_schedule(zip_path, published_at, candidate)
-        check_schedule(summary, today, _existing_summary(out_path))
+        check_schedule(summary, today, None if accept_smaller else _existing_summary(out_path))
         os.replace(candidate, out_path)
     finally:
         candidate.unlink(missing_ok=True)
@@ -294,6 +309,9 @@ def install_schedule(zip_path: Path, published_at: datetime, out_path: Path, tod
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Download the GTFS schedule and build the SQLite schedule file.")
     parser.add_argument("--out", type=Path, required=True, help="where to write the schedule file")
+    parser.add_argument(
+        "--accept-smaller", action="store_true", help="skip only the comparison with the previous build"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -302,12 +320,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Set SCHEDULE_ZIP_URL and SCHEDULE_PUBLISHED_URL first (and a valid AGENCY_TIMEZONE).", file=sys.stderr)
         return 2
 
+    previous = _existing_summary(args.out) if args.accept_smaller else None
     try:
         with tempfile.TemporaryDirectory() as folder, httpx.Client(timeout=60, follow_redirects=True) as client:
             published_at = parse_published(client.get(settings.schedule_published_url).raise_for_status().text)
             zip_path = Path(folder) / "schedule.zip"
             zip_path.write_bytes(client.get(settings.schedule_zip_url).raise_for_status().content)
-            summary = install_schedule(zip_path, published_at, args.out, datetime.now(settings.tz).date())
+            today = datetime.now(settings.tz).date()
+            summary = install_schedule(zip_path, published_at, args.out, today, args.accept_smaller)
     except ScheduleRejected as rejected:
         print(f"Schedule rejected: {rejected}", file=sys.stderr)
         return 1
@@ -317,6 +337,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{summary.departures} departures, calendar {summary.calendar_start} to {summary.calendar_end}, "
         f"published {published_at.isoformat()}, {summary.skipped_stop_times} stop times skipped."
     )
+    if args.accept_smaller:
+        print(skipped_comparison_note(summary, previous))
     return 0
 
 
