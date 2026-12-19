@@ -23,7 +23,7 @@ SA_NAME="commuter-mcp-server"
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BILLING_NAME="carol"
 BUDGET_NAME="commuter-mcp ${PROJECT_ID}"
-BUDGET_AMOUNT="5USD"
+BUDGET_AMOUNT="1USD"
 APIS=(
   run.googleapis.com
   iam.googleapis.com

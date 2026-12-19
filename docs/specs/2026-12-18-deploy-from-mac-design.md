@@ -34,7 +34,7 @@ Carol is the only user for now. Success is the server working in claude.ai: she 
 
 - **A new project, just for this server,** for example `chicago-commuter-mcp`, linked to the open billing account "carol". Her other projects are left alone. Creating it is a one-time step, and the builder asks Carol before running it, because it creates billable resources.
 - **APIs:** Cloud Run, Artifact Registry, Secret Manager, and Cloud Billing Budgets.
-- **A budget alert:** $5 a month, emailing at 50%, 90% and 100%. A budget alert does not stop spending; the instance limit below is what caps cost.
+- **A budget alert:** $1 a month (lowered from $5 by Carol, December 19, 2026), emailing at 50%, 90% and 100%. A budget alert does not stop spending; the instance limit below is what caps cost.
 - **The image registry:** one Artifact Registry Docker repository in `us-central1`.
 - **A service account for the server,** used only by the Cloud Run service. It can read the one API-key secret and nothing else. The default compute service account is not used.
 
