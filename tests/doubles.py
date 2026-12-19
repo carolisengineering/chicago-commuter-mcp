@@ -39,6 +39,7 @@ BASE = dict(
     feed_vehicle_positions_url="https://x/p",
     feed_alerts_url="https://x/a",
     disclaimer="Not affiliated with the agency.",
+    allowed_hosts=["testserver"],
 )
 
 

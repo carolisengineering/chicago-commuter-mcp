@@ -2,6 +2,8 @@ import logging
 
 import pytest
 from httpx import AsyncClient
+from mcp import types
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY
 from starlette.testclient import TestClient
 
 from commuter_mcp import app as app_module
@@ -15,7 +17,7 @@ HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "app
 
 @pytest.fixture
 def client():
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"])
+    settings = Settings(_env_file=None, **BASE)
     app = create_app(settings, schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
     with TestClient(app) as c:
         yield c
@@ -117,7 +119,7 @@ def recording(monkeypatch):
 
 
 def test_built_adapters_are_closed_at_shutdown(recording, schedule_db):
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"], schedule_path=schedule_db)
+    settings = Settings(_env_file=None, **BASE, schedule_path=schedule_db)
     with TestClient(create_app(settings, clock=FixedClock())) as c:
         assert rpc(c, "tools/list").status_code == 200
         [http_client] = _RecordingClient.made
@@ -140,8 +142,71 @@ class _ClosableSchedule(InMemorySchedule):
 
 def test_overrides_are_left_open_at_shutdown(recording):
     schedule = _ClosableSchedule()
-    settings = Settings(_env_file=None, **BASE, allowed_hosts=["testserver"])
+    settings = Settings(_env_file=None, **BASE)
     with TestClient(create_app(settings, schedule=schedule, feed=sample_feed(), clock=FixedClock())) as c:
         assert rpc(c, "tools/list").status_code == 200
     assert not schedule.closed
     assert _RecordingClient.made == []  # with the feed passed in, no HTTP client is built
+
+
+@pytest.mark.parametrize("allowed, status", [([], 403), (["https://claude.ai"], 200)])
+def test_origin_is_checked_against_allowed_origins(allowed, status):
+    settings = Settings(_env_file=None, **(BASE | {"allowed_origins": allowed}))
+    app = create_app(settings, schedule=sample_schedule(), feed=sample_feed(), clock=FixedClock())
+    with TestClient(app) as c:
+        r = c.post("/mcp", headers=HEADERS | {"Origin": "https://claude.ai"},
+                   json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == status
+
+
+MODERN = "2026-07-28"
+
+
+def modern_post(client, request):
+    """POST an SDK-built request at protocol 2026-07-28, with the envelope the SDK's client stamps."""
+    data = request.model_dump(by_alias=True, mode="json", exclude_none=True)
+    data.update(jsonrpc="2.0", id=1)
+    data["params"] = {
+        **(data.get("params") or {}),
+        "_meta": {
+            PROTOCOL_VERSION_META_KEY: MODERN,
+            CLIENT_INFO_META_KEY: {"name": "test", "version": "0"},
+            CLIENT_CAPABILITIES_META_KEY: {},
+        },
+    }
+    headers = {**HEADERS, "MCP-Protocol-Version": MODERN, "Mcp-Method": data["method"]}
+    return client.stream("POST", "/mcp", headers=headers, json=data)
+
+
+def test_discover_advertises_no_list_changes(client):
+    with modern_post(client, types.DiscoverRequest(params=types.RequestParams())) as response:
+        assert response.status_code == 200
+        response.read()
+    capabilities = response.json()["result"]["capabilities"]
+    assert capabilities["tools"].get("listChanged") is False
+    assert capabilities.get("prompts", {}).get("listChanged", False) is False
+    assert capabilities.get("resources", {}).get("listChanged", False) is False
+    assert capabilities.get("resources", {}).get("subscribe", False) is False
+
+
+def test_subscriptions_listen_is_refused_at_once(client):
+    request = types.SubscriptionsListenRequest(
+        params=types.SubscriptionsListenRequestParams(notifications=types.SubscriptionFilter(tools_list_changed=True))
+    )
+    with modern_post(client, request) as response:
+        # Check the headers before reading the body, so an open event stream fails here instead of hanging.
+        assert response.status_code == 404
+        assert response.headers["content-type"].startswith("application/json")
+        response.read()
+    assert response.json()["error"]["code"] == types.METHOD_NOT_FOUND
+
+
+@pytest.mark.parametrize("version", [None, "2025-06-18", "2025-11-25", "2026-07-28"])
+def test_get_mcp_is_refused_at_once(client, version):
+    headers = {"Accept": "text/event-stream"}
+    if version:
+        headers["MCP-Protocol-Version"] = version
+    with client.stream("GET", "/mcp", headers=headers) as response:
+        # Check the status before reading the body, so an open event stream fails here instead of hanging.
+        assert response.status_code == 405
+        assert response.headers["allow"] == "POST"

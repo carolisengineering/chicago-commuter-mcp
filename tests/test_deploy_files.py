@@ -1,0 +1,23 @@
+"""The container build files keep local-only files out of the image and run as non-root."""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_dockerignore_keeps_local_files_out():
+    lines = (ROOT / ".dockerignore").read_text().splitlines()
+    for pattern in [".env", ".git", "tests", ".superpowers", "metra-mcp-notes.md", ".venv", "**/__pycache__"]:
+        assert pattern in lines
+
+
+def test_image_runs_as_a_non_root_user():
+    users = [line.split()[1] for line in (ROOT / "Dockerfile").read_text().splitlines() if line.startswith("USER ")]
+    assert users
+    assert users[-1] not in ("root", "0")
+
+
+def test_image_installs_the_project_non_editable():
+    syncs = [line for line in (ROOT / "Dockerfile").read_text().splitlines() if "uv sync" in line]
+    assert syncs
+    assert "--no-editable" in syncs[-1]

@@ -46,7 +46,8 @@ Response envelope, shared by all tools:
 - **Stateless mode** because Cloud Run can send consecutive requests from one client to different instances.
 - **Scaling:** min instances 0 (scale to zero when idle), max instances low (for example 2).
 - **Cost guard:** a billing budget alert on the Google Cloud project, so a traffic spike or bug can't run up a bill.
-- **Cold starts:** the first request after an idle spell waits for a cold start. Keep the image small and startup light, and measure cold-start time early (see Open decisions).
+- **Cold starts:** the first request after an idle spell waits for a cold start. Measured on December 19, 2026: about 6 s for the first request after scaling to zero (nearly all of it container start and Python import), and 0.1 s for the next one. The deploy uses Cloud Run's startup CPU boost.
+- **No long-lived streams:** Cloud Run bills an instance for as long as any request is open, so anything that holds a request open keeps an instance running and stops scale to zero. The server therefore serves no long-lived streams (see section 10): no `subscriptions/listen` (protocol 2026-07-28), `GET /mcp` answered with 405 and `Allow: POST` (older versions), and a 60 s request timeout on the service (`--timeout 60`).
 
 ## 4. Internal design
 
@@ -193,6 +194,7 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 - **Sanity checks before deploy.** The job fails, and deploys nothing, if the processed schedule looks wrong: no stations, no stop times, a calendar that does not cover today, a station or departure count that drops sharply from the previous build, or more than 1% of stop times naming a trip or stop the zip does not define. A missing column, a short row or an unreadable date, time or number also fails the build, with the file and line named.
 - **Failures must be seen.** A failed job sends a notification. GitHub also turns off scheduled workflows in a repo with no activity for 60 days, so the job needs a keep-alive or a monthly check that it is still running.
 - **Pipeline credentials:** the job signs in to Google Cloud with Workload Identity Federation, so no long-lived Google key is stored in GitHub. If the static download needs the API key, it is a GitHub Actions secret.
+- Until the automation plan is built, the schedule is as fresh as the last deploy from the Mac. As of December 19, 2026, the deployed schedule was published 2026-12-10 02:20 Central. Every response's `sources` shows the schedule's published time, so staleness is visible.
 
 ## 7. Tools
 
@@ -278,12 +280,14 @@ Transport and auth are as in Architecture.
 | Where requests come from | Anthropic's cloud, so the server must be public |
 
 - **Return 404 for every `/.well-known/*` path,** including path-specific ones like `/.well-known/oauth-protected-resource/mcp`. A 401 there makes claude.ai try OAuth sign-up and fail with "Couldn't register." The app's own catch-all route answers every method on these paths with 404 and an empty body. It sits before the MCP mount, so it wins whatever the SDK does in a later version. A test covers it.
-- **Host header:** the SDK rejects requests whose `Host` header is not on its allow-list, with status 421. The default list covers only local addresses, so the Cloud Run host name must be added through config or every request from Claude fails.
-- **Origin policy:** DNS-rebinding protection allows only the configured hosts and no origins, so a request carrying an `Origin` header gets 403. The MCP Inspector must connect through its proxy, not browser-direct. Whether claude.ai's backend sends `Origin` is checked in the deploy plan's connection test; if it does, list that origin rather than turning protection off.
+- **Host header:** the SDK rejects requests whose `Host` header is not on its allow-list, with status 421. The SDK's own list covers only local addresses, so `ALLOWED_HOSTS` is required and must name the Cloud Run host or every request from Claude fails. The deploy sets it to the service's host.
+- **Origin policy:** DNS-rebinding protection allows only the configured hosts and the origins in `ALLOWED_ORIGINS` (none by default), so a request carrying an `Origin` header gets 403. The MCP Inspector must connect through its proxy, not browser-direct. Checked on December 19, 2026: claude.ai's requests (user agent `Claude-User`) all returned 200 with `ALLOWED_ORIGINS` empty, with no 403s and no "Invalid Origin header" warnings. A request carrying `Origin` is refused when the list is empty, so claude.ai's backend sends none. `ALLOWED_ORIGINS` stays empty. If a future client sends one, list that origin rather than turning protection off.
+- **`subscriptions/listen`:** clients on MCP protocol 2026-07-28 (claude.ai and Claude Code) send this POST, whose response is an event stream that stays open for server notifications. The SDK's `MCPServer` serves it by default and then advertises `listChanged: true`. claude.ai held the streams open until Cloud Run's 300-second request timeout and then reopened them, so the first revision never scaled to zero. The fix is `MCPServer(SERVER_NAME, subscriptions=False)`: the tools never change, so there is nothing to notify. `server/discover` now advertises `listChanged: false`, `subscriptions/listen` gets an immediate "Method not found", and Claude Code no longer sends it. After the fix there were no long requests, and the instance shut down about 15 minutes after the last request. Older protocol versions (2025-06-18 and 2025-11-25, for example the MCP Inspector) opened a `GET /mcp` event stream after `initialized`, which the SDK's stateless path left open for minutes. The server now answers `GET /mcp` with 405 and `Allow: POST`, which the MCP spec permits, and `scripts/deploy.sh` sets `--timeout 60` as a backstop (tool calls are bounded by the 5 second upstream timeout).
 - **Two error shapes:** domain errors (`not_found`, `ambiguous`, `unavailable`) return the full envelope as a normal result (`isError: false`). Invalid arguments rejected by the SDK's schema validation, and unexpected server errors, return an MCP error result (`isError: true`) with no envelope; an unexpected error's text is not sent to the client.
 - **Transport:** stateless, with JSON responses. The local run command is `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
 - **TLS:** use Cloud Run's default `run.app` URL, which has a complete, publicly trusted certificate chain.
 - **Don't block** Anthropic's IP range `160.79.104.0/21`.
+- **Tested on December 19, 2026:** MCP Inspector listed the five tools, each with `readOnlyHint` and `openWorldHint`, and `next_trains` for `CUS` returned departures with two sources. Claude Code and claude.ai, as a custom connector, both answered next-train questions correctly.
 - **Test order:** MCP Inspector, then Claude Code, then claude.ai. If the first two connect but claude.ai doesn't, the problem is sign-in discovery, not the server.
 
 ## 11. Secrets and config
@@ -301,6 +305,7 @@ All settings are environment variables, read once at startup into a single typed
 | Maximum age of a last good realtime entry | Environment variable, default 5 minutes |
 | Schedule data location | Environment variable (path in the image) |
 | Allowed host names | Environment variable; a comma-separated list that must include the Cloud Run host name |
+| Allowed origins | Environment variable; comma-separated, default none |
 | Station aliases | Environment variable `STATION_ALIASES`; `name=STATION_ID` pairs separated by commas, for names riders use that are not part of a station's name. Default none |
 | Schedule download URLs | Environment variables, read only by the schedule builder |
 | Pipeline access to Google Cloud | Workload Identity Federation from GitHub Actions; no stored key |
@@ -314,5 +319,5 @@ All settings are environment variables, read once at startup into a single typed
 ## 12. Open decisions
 
 - **How cancellations appear:** no trip was canceled in the one feed sample taken. Watch the trip updates feed during a disruption to see whether canceled trains are marked `CANCELED`, dropped from the feed, or reported only as alerts. The `canceled` status in `Departure` depends on it.
-- **Cold-start time** on Cloud Run for the Python server. Measure it with the first deploy.
+- **Cold-start time** is settled (December 19, 2026): about 6 s (6.1 s measured) for the first request after scaling to zero, and 0.1 s for the next. That is acceptable for a connector, so no minimum instance is kept.
 - **Schedule size** is settled: a 424 KB zip, with `stop_times.txt` at 5.5 MB and about 70,000 rows. It fits in the image easily.

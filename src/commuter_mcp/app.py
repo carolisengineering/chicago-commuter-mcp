@@ -37,7 +37,8 @@ _ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 def build_server(settings: Settings, schedule: ScheduleRepository, feed: RealtimeFeed, clock: Clock) -> MCPServer:
     """The MCP server with the five tools, over the given adapters."""
-    server = MCPServer(SERVER_NAME)
+    # Nothing to notify, and an open listen stream keeps a Cloud Run instance billed.
+    server = MCPServer(SERVER_NAME, subscriptions=False)
     stations = StationLookup(schedule, settings.station_aliases)
     services = Services(
         stations=stations,
@@ -92,7 +93,7 @@ def create_app(
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=settings.allowed_hosts,
-            allowed_origins=[],
+            allowed_origins=settings.allowed_origins,
         ),
     )
 
@@ -106,6 +107,8 @@ def create_app(
         routes=[
             # First, so it wins over any discovery route the SDK mounts, now or in a later version.
             Route("/.well-known/{path:path}", _not_found, methods=_ALL_METHODS),
+            # A GET opens an event stream that stays open, which keeps a Cloud Run instance billed.
+            Route("/mcp", _method_not_allowed, methods=["GET"]),
             Mount("/", app=mcp_app),
         ],
         lifespan=lifespan,
@@ -114,6 +117,10 @@ def create_app(
 
 async def _not_found(request: Request) -> Response:
     return Response(status_code=404)
+
+
+async def _method_not_allowed(request: Request) -> Response:
+    return Response(status_code=405, headers={"Allow": "POST"})
 
 
 def _configure_logging() -> None:

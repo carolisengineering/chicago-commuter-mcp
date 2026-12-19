@@ -18,6 +18,11 @@ def make(**over):
     return Settings(_env_file=None, **(BASE | over))
 
 
+def make_without_hosts():
+    """Settings built with no allowed_hosts argument, so the ALLOWED_HOSTS variable is what gets parsed."""
+    return Settings(_env_file=None, **{k: v for k, v in BASE.items() if k != "allowed_hosts"})
+
+
 def test_defaults():
     s = make()
     assert s.realtime_ttl_seconds == 30 and s.upstream_timeout_seconds == 5
@@ -41,7 +46,7 @@ def test_rejects_bad_config(over):
 
 def test_allowed_hosts_splits_commas(monkeypatch):
     monkeypatch.setenv("ALLOWED_HOSTS", "a.example, b.example")
-    assert make().allowed_hosts == ["a.example", "b.example"]
+    assert make_without_hosts().allowed_hosts == ["a.example", "b.example"]
 
 
 def test_repr_does_not_show_the_api_key():
@@ -103,14 +108,26 @@ def test_key_and_urls_are_trimmed():
 def test_allowed_hosts_must_name_a_host(monkeypatch, text):
     monkeypatch.setenv("ALLOWED_HOSTS", text)
     with pytest.raises(ValidationError):
-        make()
+        make_without_hosts()
 
 
 def test_allowed_hosts_accepts_a_json_list(monkeypatch):
     monkeypatch.setenv("ALLOWED_HOSTS", '["a.example", "b.example"]')
-    assert make().allowed_hosts == ["a.example", "b.example"]
+    assert make_without_hosts().allowed_hosts == ["a.example", "b.example"]
 
 
 def test_build_settings_reject_non_urls():
     with pytest.raises(ValidationError):
         BuildSettings(_env_file=None, schedule_zip_url="schedule.zip", schedule_published_url="https://x/p")
+
+
+def test_allowed_hosts_is_required():
+    without = {k: v for k, v in BASE.items() if k != "allowed_hosts"}
+    with pytest.raises(ValidationError, match="allowed_hosts"):
+        Settings(_env_file=None, **without)
+
+
+def test_allowed_origins_default_to_none_and_split_commas(monkeypatch):
+    assert make().allowed_origins == []
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://a.example, https://b.example")
+    assert make().allowed_origins == ["https://a.example", "https://b.example"]
