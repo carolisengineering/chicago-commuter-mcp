@@ -3,6 +3,10 @@
 .env.*
 !.env.example
 
+# google-github-actions/auth writes its credentials file into the checkout in CI.
+# Ignoring it keeps the image tag clean and the file out of git.
+gha-creds-*.json
+
 # Python
 __pycache__/
 *.pyc

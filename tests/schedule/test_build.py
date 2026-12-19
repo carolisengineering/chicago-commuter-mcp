@@ -15,6 +15,7 @@ from commuter_mcp.schedule.build import (
     install_schedule,
     main,
     parse_published,
+    skipped_comparison_note,
 )
 from tests.conftest import write_gtfs_zip
 from tests.doubles import PUBLISHED
@@ -122,10 +123,10 @@ def test_install_writes_the_first_schedule(gtfs_zip, tmp_path):
     assert [p.name for p in out.parent.iterdir()] == ["s.db"]
 
 
-def test_install_keeps_the_old_file_when_departures_drop_sharply(gtfs_zip, tmp_path):
-    out = tmp_path / "s.db"
-    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
-    small = write_gtfs_zip(tmp_path / "small.zip")  # then keep only the first trip's three stop times
+@pytest.fixture
+def tiny_zip(tmp_path):
+    """A schedule with only the first trip's three stop times."""
+    small = write_gtfs_zip(tmp_path / "small.zip")
     with zipfile.ZipFile(small) as archive:
         lines = archive.read("stop_times.txt").decode().splitlines()
     tiny = tmp_path / "tiny.zip"
@@ -133,10 +134,39 @@ def test_install_keeps_the_old_file_when_departures_drop_sharply(gtfs_zip, tmp_p
         for name in source.namelist():
             body = "\n".join(lines[:4]) + "\n" if name == "stop_times.txt" else source.read(name).decode()
             target.writestr(name, body)
+    return tiny
+
+
+def test_install_keeps_the_old_file_when_departures_drop_sharply(gtfs_zip, tiny_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
     with pytest.raises(ScheduleRejected, match="departures"):
-        install_schedule(tiny, PUBLISHED, out, date(2027, 3, 10))
+        install_schedule(tiny_zip, PUBLISHED, out, date(2027, 3, 10))
     assert _departures(out) == 21
     assert sorted(p.name for p in tmp_path.glob("s.db*")) == ["s.db"]
+
+
+def test_accept_smaller_installs_a_sharply_smaller_schedule(gtfs_zip, tiny_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
+    install_schedule(tiny_zip, PUBLISHED, out, date(2027, 3, 10), accept_smaller=True)
+    assert _departures(out) == 3
+
+
+def test_accept_smaller_still_runs_the_other_checks(gtfs_zip, tiny_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
+    with pytest.raises(ScheduleRejected, match="outside"):
+        install_schedule(tiny_zip, PUBLISHED, out, date(2028, 1, 1), accept_smaller=True)
+    assert _departures(out) == 21
+
+
+def test_skipped_comparison_note_gives_old_and_new_counts():
+    note = skipped_comparison_note(dataclasses.replace(GOOD, departures=3), GOOD)
+    assert note == (f"Comparison with the previous build skipped (--accept-smaller): "
+                    f"{GOOD.stations} stations (was {GOOD.stations}), 3 departures (was {GOOD.departures}).")
+    assert skipped_comparison_note(GOOD, None) == (
+        "Comparison with the previous build skipped (--accept-smaller): there was no previous build.")
 
 
 def test_install_keeps_the_old_file_when_today_is_outside_the_calendar(gtfs_zip, tmp_path):
