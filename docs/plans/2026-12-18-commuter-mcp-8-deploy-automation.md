@@ -229,3 +229,14 @@ def test_tool_count_reads_json_and_event_streams():
 - [ ] **Step 4: After Carol merges,** watch the push run with `gh run watch`. Expected: tests pass, the deploy job deploys, and the live check finds five tools. `gcloud run services describe commuter-mcp` shows both labels, the commit being the merge commit.
 - [ ] **Step 5: Ask Carol** to approve one manual run (`gh workflow run deploy.yml --ref main`). Expected: it deploys again and passes.
 - [ ] **Step 6: Check the next timer run** with `gh run list --workflow deploy.yml --event schedule`. Expected: it ends with "Schedule and commit unchanged; nothing to deploy." Record what happened in the pull request or a follow-up commit to `docs/deploy.md` if anything differed.
+
+## Notes from plan 7's final review (December 19, 2026)
+
+- T30 `push_image`: use `docker buildx build --platform linux/amd64 --push -t "$IMAGE" .` (or `--load` then push). On GitHub, `docker/setup-buildx-action` selects a docker-container builder, so plan 7's `docker build` + `docker push` would fail with "image does not exist".
+- T30: plan 7's tag already uses UTC (`date -u`), so the Mac and CI agree.
+- T30: plan 7's post-deploy URL check reports "host not among the URLs" if `uv`/Python itself fails, and iterates a string-valued `run.googleapis.com/urls` annotation by character. Both fail closed; when moving the check, give a crash its own exit code and require a list, with tests.
+- T30: until `serve_all_traffic` exists, a rollback with `update-traffic --to-revisions` pins traffic and later deploys get none (docs/deploy.md warns).
+- T31: `retry` in setup-gcp.sh prints its progress on stdout, so the IAM binding's `>/dev/null` swallows it; make `retry` print to stderr. Update the script's header comment (it omits the cleanup policy).
+- T32 step 3: with the keep-2 cleanup policy, the live revision's image can be deleted (for example after two pushes whose deploys failed). Then pulling it fails; make the message say "live image not in the registry; run scripts/deploy.sh".
+- Optional once CI builds unattended: pin `python:3.13-slim` by digest.
+- Plan 7 set `--timeout 60` and `subscriptions=False` and answers GET `/mcp` with 405; keep all three.

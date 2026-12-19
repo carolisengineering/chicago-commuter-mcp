@@ -7,7 +7,7 @@ Deploys run from the Mac. Settings come from `.env`; the schedule database is bu
 - `gcloud`, signed in to the account that owns the project.
 - Docker Desktop, running.
 - `uv`.
-- A `.env` with the three feed URLs and `DISCLAIMER` (a deploy needs these), `FEED_API_KEY` (read only by `scripts/setup-gcp.sh`, for the secret), and the schedule download URLs (read by the schedule builder). `STATION_ALIASES` and the timing settings are optional. `ALLOWED_HOSTS` is not read from `.env`; the deploy script sets it. Compare with `.env.example`.
+- A `.env` with the three feed URLs and `DISCLAIMER` (a deploy needs these), `FEED_API_KEY` (read only by `scripts/setup-gcp.sh`, for the secret), and the schedule download URLs (read by the schedule builder). `STATION_ALIASES`, `ALLOWED_ORIGINS`, `AGENCY_TIMEZONE` and the timing settings are optional (the deploy passes `ALLOWED_ORIGINS` and `AGENCY_TIMEZONE` when set). `ALLOWED_HOSTS` is not read from `.env`; the deploy script sets it. Compare with `.env.example`.
 - For setup: exactly one open billing account whose display name is "carol" (the script looks it up by that name).
 
 ## One-time setup
@@ -44,7 +44,7 @@ Cloud Run's own output also prints a "Service URL"; use the script's line, not t
 
 ## Rotating the key
 
-1. Put the new key in `.env`.
+1. Put the new key in `.env`, unquoted (the script refuses a quoted key, which would work locally but fail upstream).
 2. Run `scripts/setup-gcp.sh --rotate-key`. It uploads a new secret version.
 3. Run `scripts/deploy.sh` so a new revision picks up the latest version.
 4. Older versions stay enabled. Find the old version's number `<N>` with `gcloud secrets versions list feed-api-key --project chicago-commuter-mcp`, then disable it with `gcloud secrets versions disable <N> --secret feed-api-key --project chicago-commuter-mcp`.
@@ -69,7 +69,7 @@ The automation plan (plan 8) makes deploys send all traffic to the new revision.
 - If a client fails to connect, look in the logs for `403` or "Invalid Origin header", then for 421 (a host problem: check `ALLOWED_HOSTS`).
 - Expect about 6 s for the first request after the service has been idle, and about 0.1 s after that.
 - The schedule is as fresh as the last deploy. Each response's `sources` shows the schedule's published time.
-- The server serves no long-lived streams. If the service stops scaling to zero, look for requests that stay open.
+- The server serves no long-lived streams: it has no `subscriptions/listen` (protocol 2026-07-28), it answers `GET /mcp` with 405 (older protocol versions), and the service has a 60 s request timeout. If the service stops scaling to zero, look for requests that stay open.
 
 ## Where it lives
 
