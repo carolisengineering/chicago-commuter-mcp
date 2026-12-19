@@ -36,6 +36,7 @@ Carol is the only user for now. Success is the server working in claude.ai: she 
 - **APIs:** Cloud Run, Artifact Registry, Secret Manager, and Cloud Billing Budgets.
 - **A budget alert:** $1 a month (lowered from $5 by Carol, December 19, 2026), emailing at 50%, 90% and 100%. A budget alert does not stop spending; the instance limit below is what caps cost.
 - **The image registry:** one Artifact Registry Docker repository in `us-central1`.
+- **Old images are deleted:** a cleanup policy on the registry keeps the two newest images and deletes the rest, so storage stays within the free tier and the previous image is still there for a rollback. The policy runs in the background, about once a day, not at the moment of a deploy (Carol, December 19, 2026).
 - **A service account for the server,** used only by the Cloud Run service. It can read the one API-key secret and nothing else. The default compute service account is not used.
 
 ### The image

@@ -105,14 +105,14 @@ def test_origin_is_checked_against_allowed_origins(allowed, status):
 
 **Interfaces:**
 - Consumes: Global Constraints names. Reads `PROJECT_ID` (default `chicago-commuter-mcp`) from the environment.
-- Produces: the project, with the Cloud Run, Artifact Registry, Secret Manager and Billing Budgets APIs enabled; registry `us-central1-docker.pkg.dev/$PROJECT_ID/commuter-mcp`; service account `commuter-mcp-server@$PROJECT_ID.iam.gserviceaccount.com` with `roles/secretmanager.secretAccessor` on `feed-api-key` only; the secret's first version; the budget.
+- Produces: the project, with the Cloud Run, Artifact Registry, Secret Manager and Billing Budgets APIs enabled; registry `us-central1-docker.pkg.dev/$PROJECT_ID/commuter-mcp`, with a cleanup policy keeping the two newest images; service account `commuter-mcp-server@$PROJECT_ID.iam.gserviceaccount.com` with `roles/secretmanager.secretAccessor` on `feed-api-key` only; the secret's first version; the budget.
 
 The script is idempotent: each step checks whether its resource exists before creating it, so a rerun after a failure picks up where it stopped. It takes the key with `grep '^FEED_API_KEY=' .env | cut -d= -f2- | tr -d '\n' | gcloud secrets versions add feed-api-key --data-file=-`, and only when the secret has no version yet or `--rotate-key` is passed. It runs `set -euo pipefail` and never `set -x`.
 
 - [ ] **Step 1: Write the script.** Run `bash -n scripts/setup-gcp.sh` (and `shellcheck` if installed). Expected: no errors.
-- [ ] **Step 2: Ask Carol** to approve: create project `chicago-commuter-mcp`, link it to billing account "carol", enable the four APIs, create the registry, service account and secret, upload the key from `.env`, and set a $1 monthly budget. Wait for a yes.
+- [ ] **Step 2: Ask Carol** to approve: create project `chicago-commuter-mcp`, link it to billing account "carol", enable the four APIs, create the registry, set the registry to keep only the two newest images, create the service account and secret, upload the key from `.env`, and set a $1 monthly budget. Wait for a yes.
 - [ ] **Step 3: Run** `scripts/setup-gcp.sh`. Expected: each step reports created or already present.
-- [ ] **Step 4: Check** with `gcloud secrets versions list feed-api-key`, `gcloud artifacts repositories list --location us-central1`, `gcloud billing budgets list --billing-account <id>`, and the secret's IAM policy. Expected: one enabled version, the registry, the budget, and only the server's service account as accessor. Never run `gcloud secrets versions access`.
+- [ ] **Step 4: Check** with `gcloud secrets versions list feed-api-key`, `gcloud artifacts repositories list --location us-central1`, `gcloud artifacts repositories describe commuter-mcp --location us-central1 --format='json(cleanupPolicies)'`, `gcloud billing budgets list --billing-account <id>`, and the secret's IAM policy. Expected: one enabled version, the registry, the keep-2 policy, the budget, and only the server's service account as accessor. Never run `gcloud secrets versions access`.
 - [ ] **Step 5: Commit:** `feat: one-time Google Cloud setup script`.
 
 ---

@@ -141,6 +141,36 @@ else
   echo "created"
 fi
 
+# --- Cleanup policy ----------------------------------------------------------
+# Keep the 2 newest image versions (the previous one stays for rollback) and
+# delete the rest. Keep rules win over Delete rules. Setting the same policy
+# again is harmless, so it is applied on every run.
+step "Cleanup policy (keep 2 newest images)"
+policy_file="$(mktemp)"
+prev_exit_trap="$(trap -p EXIT | sed -e "s/^trap -- '//" -e "s/' EXIT\$//")"
+# shellcheck disable=SC2064
+trap "rm -f '${policy_file}'; ${prev_exit_trap}" EXIT
+cat > "$policy_file" <<'JSON'
+[
+  {
+    "name": "delete-all",
+    "action": {"type": "Delete"},
+    "condition": {"tagState": "ANY"}
+  },
+  {
+    "name": "keep-newest-2",
+    "action": {"type": "Keep"},
+    "mostRecentVersions": {"keepCount": 2}
+  }
+]
+JSON
+gcloud artifacts repositories set-cleanup-policies "$REPO" \
+  --location="$REGION" \
+  --project="$PROJECT_ID" \
+  --policy="$policy_file" \
+  --no-dry-run
+echo "applied"
+
 # --- Service account ---------------------------------------------------------
 step "Service account ${SA_EMAIL}"
 if gcloud iam service-accounts describe "$SA_EMAIL" \
