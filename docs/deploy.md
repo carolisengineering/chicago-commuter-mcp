@@ -1,6 +1,6 @@
 # Deploying to Cloud Run
 
-Deploys run from the Mac. Settings come from `.env`; the schedule database is built and baked into the image on each deploy.
+Main is what's live. GitHub Actions deploys main automatically (see "What runs automatically"). The Mac script `scripts/deploy.sh` does the first deploy and any change to settings. Settings come from `.env`; the schedule database is built and baked into the image on each deploy.
 
 ## Prerequisites
 
@@ -19,16 +19,61 @@ Run `scripts/setup-gcp.sh`. It skips anything that already exists, so it is safe
 - a Docker registry, with a cleanup policy that keeps the 2 newest images (so the previous one stays for rollback) and runs about daily;
 - a service account for the server;
 - the secret holding the feed key, access granted to that service account only;
-- a budget of $1 a month for this project, with alerts at 50%, 90% and 100%.
+- a budget of $1 a month for this project, with alerts at 50%, 90% and 100%;
+- the GitHub sign-in: a Workload Identity pool `github` and provider `github-main`, usable only from `carolisengineering/chicago-commuter-mcp` on `refs/heads/main`, and a deploy account `commuter-mcp-deploy` with four resource-level grants (registry writer, Cloud Run developer on the service, service account user on the server account, and the sign-in binding). It has no access to the key. If the service does not exist yet, the Cloud Run grant is skipped: run `scripts/deploy.sh`, then rerun the setup script.
+
+At the end the script prints four repository variable values (`GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `WIF_PROVIDER`, `DEPLOY_SERVICE_ACCOUNT`). Set those and the two schedule URLs from `.env` (`SCHEDULE_ZIP_URL`, `SCHEDULE_PUBLISHED_URL`) as GitHub repository variables, six in all. None is a credential, and GitHub holds no secrets:
+
+`gh variable set NAME --repo carolisengineering/chicago-commuter-mcp`
 
 On a brand-new project the first run can stop at the registry step with `PERMISSION_DENIED`. The owner role takes about a minute and a half to reach Artifact Registry. Wait and rerun the script.
 
 ## Every deploy
 
-1. `scripts/deploy.sh --dry-run` checks the project, the predicted host, the image tag and that `.env` gives a complete settings file. Nothing is built or pushed.
-2. `scripts/deploy.sh` builds the schedule database, builds the image, pushes it and deploys a new revision. It also runs `gcloud auth configure-docker` for the registry (it adds the registry to `~/.docker/config.json` once).
+Normal deploys need nothing from you: merge to main. Use the Mac script for the first deploy and for changes to settings.
+
+1. `scripts/deploy.sh --dry-run` checks the project, the predicted host, the image tag and that `.env` gives a complete settings file, and reports whether the guard would pass. Nothing is built or pushed.
+2. `scripts/deploy.sh` refuses unless the branch is main, the tree is clean and HEAD equals `origin/main`. It then builds the schedule database, builds the image, pushes it and deploys a new revision. It also runs `gcloud auth configure-docker` for the registry (it adds the registry to `~/.docker/config.json` once).
+
+`--allow-branch` overrides the guard. It prints "Warning: the next automated deploy will replace this one." and labels the commit `unreleased`, so the next timer run redeploys main. `--accept-smaller` accepts a much smaller schedule (see "When the schedule shrinks sharply").
 
 The script ends by printing the connector URL.
+
+## What runs automatically
+
+`.github/workflows/deploy.yml` deploys main:
+
+- on every push to main, after the tests pass (through `test.yml`);
+- on a timer, `30 1,5,9,13,17,21 * * *` UTC: 09:30 UTC is the daily run after the 3:00 AM Central schedule publish, and the rest are every 4 hours;
+- from the Run workflow button.
+
+`test.yml` runs on every pull request. Deploy runs never overlap (concurrency group `deploy`). GitHub keeps only one waiting run per group, so a newer run replaces a waiting one. If a waiting manual run with the box checked is replaced, run it again.
+
+Timer runs compare two labels on the live service, `schedule-published` (UTC, `YYYYMMDDtHHMMSSz`) and `commit` (the first 40 characters of the commit ID; Cloud Run label values allow at most 63, and this repo's IDs have 64), with the published file and main's commit. If both match, the run ends with "Schedule and commit unchanged; nothing to deploy."
+
+A CI deploy changes only the image and the labels. It sends all traffic to the new revision and checks that `tools/list` returns five tools at the service's predictable host. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
+
+The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 2 newest images. If the live image is gone, the run fails with "live image not in the registry; run scripts/deploy.sh". If the service does not exist, it fails with "Run scripts/deploy.sh first."
+
+GitHub signs in to Google Cloud with Workload Identity Federation, with no stored key. Only a run on main can do it.
+
+GitHub turns off scheduled workflows in a public repo after 60 days without activity. From day 50, a separate `keepalive` job opens one issue, "Deploy timer turns off soon". Merge something or re-enable the workflow.
+
+## Running it by hand
+
+Open the Actions tab, choose Deploy, then Run workflow. Or run `gh workflow run deploy.yml --ref main`. Watch with `gh run watch`. List timer runs with `gh run list --workflow deploy.yml --event schedule`.
+
+## Reading a failure
+
+GitHub emails the person who triggered the run. For timer runs, that is the person who last edited the schedule line. Open the run and see which step failed:
+
+- **Tests:** a test failed. Nothing was deployed.
+- **Authenticate:** the sign-in was refused. Check that the repository variables are set and that `scripts/setup-gcp.sh` ran (see "One-time setup").
+- **Deploy:** read the last lines of the log. Common messages: "Run scripts/deploy.sh first." (no service yet), "live image not in the registry; run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), and a failed five-tool check after the deploy.
+
+## When the schedule shrinks sharply
+
+A new schedule with far fewer departures or stations than the last one fails the run with `The schedule has N departures, down from M.` (or stations). Nothing is deployed. Check the agency's service notices. If the cut is real, use Run workflow with "Accept a schedule much smaller than the last one" checked, or run `gh workflow run deploy.yml -f accept_smaller_schedule=true`. The log then notes the skipped comparison with the old and new counts. Every other check still runs. Afterward the smaller schedule is the new baseline. The Mac script has the same option, `--accept-smaller`.
 
 ## Which URL to use in claude.ai
 
@@ -51,17 +96,13 @@ Cloud Run's own output also prints a "Service URL"; use the script's line, not t
 
 ## Rolling back
 
-List revisions with `gcloud run revisions list --service commuter-mcp --region us-central1 --project chicago-commuter-mcp`, then send all traffic to the one you want:
+The normal way is to revert on main. The revert merges, tests and deploys like any change.
+
+For an emergency, list revisions with `gcloud run revisions list --service commuter-mcp --region us-central1 --project chicago-commuter-mcp`, then send all traffic to the one you want:
 
 `gcloud run services update-traffic commuter-mcp --region us-central1 --project chicago-commuter-mcp --to-revisions <revision>=100`
 
-The registry keeps the 2 newest images, so the previous revision's image is still there.
-
-**Warning:** this pins traffic to that revision. Until you undo the pin, new deploys do not receive traffic: `scripts/deploy.sh` still looks like it worked, but the old revision keeps serving. Once the problem is fixed, undo the pin with:
-
-`gcloud run services update-traffic commuter-mcp --region us-central1 --project chicago-commuter-mcp --to-latest`
-
-The automation plan (plan 8) makes deploys send all traffic to the new revision.
+This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again (and that can happen within 4 hours). To hold a rollback, revert on main. The registry keeps only the 2 newest images, which limits how far back a revision's image still exists.
 
 ## Checking
 
@@ -81,4 +122,6 @@ The automation plan (plan 8) makes deploys send all traffic to the new revision.
 | Registry | `commuter-mcp` (Artifact Registry, Docker) |
 | Secret | `feed-api-key` |
 | Service account | `commuter-mcp-server` |
+| Deploy account | `commuter-mcp-deploy` |
+| GitHub sign-in | pool `github`, provider `github-main` |
 | Connector URL | `https://commuter-mcp-767275750117.us-central1.run.app/mcp` |
