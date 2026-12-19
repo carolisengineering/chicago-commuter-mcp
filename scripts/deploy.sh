@@ -67,7 +67,7 @@ GIT_STATUS="$(git status --porcelain)"  # its own line, so a git failure stops t
 if [[ -n "$GIT_STATUS" ]]; then
   DIRTY="-dirty"
 fi
-TAG="${COMMIT}${DIRTY}-$(date +%Y%m%d-%H%M)"
+TAG="${COMMIT}${DIRTY}-$(date -u +%Y%m%d-%H%M)"
 IMAGE="${REGISTRY_HOST}/${PROJECT_ID}/${REPO}/${IMAGE_NAME}:${TAG}"
 
 echo "project:  ${PROJECT_ID} (${PROJECT_NUMBER})"
@@ -115,6 +115,7 @@ gcloud run deploy "$SERVICE" \
   --max-instances 2 \
   --memory 512Mi \
   --cpu 1 \
+  --timeout 60 \
   --service-account "$SA_EMAIL" \
   --env-vars-file "$ENV_FILE" \
   --set-secrets "FEED_API_KEY=${SECRET}:latest"

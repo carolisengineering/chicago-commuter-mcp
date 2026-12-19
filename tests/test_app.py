@@ -195,6 +195,18 @@ def test_subscriptions_listen_is_refused_at_once(client):
     )
     with modern_post(client, request) as response:
         # Check the headers before reading the body, so an open event stream fails here instead of hanging.
+        assert response.status_code == 404
         assert response.headers["content-type"].startswith("application/json")
         response.read()
     assert response.json()["error"]["code"] == types.METHOD_NOT_FOUND
+
+
+@pytest.mark.parametrize("version", [None, "2025-06-18", "2025-11-25", "2026-07-28"])
+def test_get_mcp_is_refused_at_once(client, version):
+    headers = {"Accept": "text/event-stream"}
+    if version:
+        headers["MCP-Protocol-Version"] = version
+    with client.stream("GET", "/mcp", headers=headers) as response:
+        # Check the status before reading the body, so an open event stream fails here instead of hanging.
+        assert response.status_code == 405
+        assert response.headers["allow"] == "POST"

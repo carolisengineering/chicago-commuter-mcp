@@ -15,3 +15,9 @@ def test_image_runs_as_a_non_root_user():
     users = [line.split()[1] for line in (ROOT / "Dockerfile").read_text().splitlines() if line.startswith("USER ")]
     assert users
     assert users[-1] not in ("root", "0")
+
+
+def test_image_installs_the_project_non_editable():
+    syncs = [line for line in (ROOT / "Dockerfile").read_text().splitlines() if "uv sync" in line]
+    assert syncs
+    assert "--no-editable" in syncs[-1]
