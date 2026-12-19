@@ -1,7 +1,9 @@
 """The helpers that decide whether to deploy, label a deploy, and check one."""
 
 import importlib.util
+import io
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,6 +18,7 @@ SPEC = importlib.util.spec_from_file_location(
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 published_label, schedule_labels, needs_deploy = module.published_label, module.schedule_labels, module.needs_deploy
+commit_label = module.commit_label
 keepalive_notice, tool_count, main = module.keepalive_notice, module.tool_count, module.main
 
 LABEL = published_label(PUBLISHED)
@@ -90,7 +93,7 @@ def test_labels_subcommand_prints_the_labels(schedule_db, capsys):
     assert capsys.readouterr().out == f"schedule-published={LABEL},commit=abc\n"
 
 
-@pytest.mark.parametrize("days, expected", [(49, None), (50, "10 days"), (61, "0 days")])
+@pytest.mark.parametrize("days, expected", [(49, None), (50, "turns off in 10 days"), (61, "turns off in 0 days")])
 def test_keepalive_notice_starts_at_day_50(days, expected):
     now = datetime(2027, 3, 1, tzinfo=UTC)
     notice = keepalive_notice(now - timedelta(days=days), now)
@@ -119,9 +122,36 @@ def test_tool_count_reads_json_and_event_streams():
     assert tool_count(f"event: message\ndata: {json.dumps(REPLY)}\n\n") == 5
 
 
-def test_tool_count_subcommand_reads_standard_input(monkeypatch, capsys):
-    import io
+def test_tool_count_reads_crlf_and_multi_event_streams():
+    reply = json.dumps(REPLY)
+    assert tool_count(f"event: message\r\ndata: {reply}\r\n\r\n") == 5
+    ping = 'data: {"jsonrpc": "2.0", "method": "ping"}'
+    assert tool_count(f"{ping}\n\nevent: message\ndata: {reply}\n\n") == 5
 
+
+def test_tool_count_subcommand_reads_standard_input(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(REPLY)))
     assert run("count-tools") == 0
     assert capsys.readouterr().out == "5\n"
+
+
+SHA256_ID = "0123456789abcdef" * 4
+
+
+def test_labels_keep_the_commit_label_within_the_cloud_run_limit(schedule_db, capsys):
+    assert run("labels", "--schedule", str(schedule_db), "--commit", SHA256_ID) == 0
+    out = capsys.readouterr().out.strip()
+    values = dict(pair.split("=") for pair in out.split(","))
+    assert len(values["commit"]) == 40 and values["commit"] == SHA256_ID[:40]
+    assert all(len(v) <= 63 and re.fullmatch(r"[a-z0-9_-]+", v) for v in values.values())
+
+
+def test_decide_skips_when_the_live_label_is_the_short_form_of_the_full_id(tmp_path, capsys):
+    service = json.dumps({"metadata": {"labels": {"schedule-published": LABEL, "commit": SHA256_ID[:40]}}})
+    assert decide(tmp_path, PUBLISHED_TEXT, service, commit=SHA256_ID) == 0
+    assert capsys.readouterr().out == "skip\n"
+
+
+@pytest.mark.parametrize("commit", ["unreleased", "a" * 40])
+def test_commit_label_passes_short_values_through(commit):
+    assert commit_label(commit) == commit

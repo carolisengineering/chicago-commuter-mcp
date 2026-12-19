@@ -29,6 +29,11 @@ def published_label(published_at: datetime) -> str:
     return published_at.astimezone(UTC).strftime("%Y%m%dt%H%M%Sz")
 
 
+def commit_label(commit: str) -> str:
+    """The commit as a label value. A SHA-256 commit ID is 64 characters and Cloud Run allows 63, so keep 40."""
+    return commit[:40]
+
+
 def schedule_labels(schedule_db: Path, commit: str) -> str:
     con = sqlite3.connect(f"file:{schedule_db}?mode=ro", uri=True)
     try:
@@ -37,12 +42,12 @@ def schedule_labels(schedule_db: Path, commit: str) -> str:
         con.close()
     if row is None:
         raise ValueError(f"{schedule_db} has no published_at")
-    return f"schedule-published={published_label(datetime.fromisoformat(row[0]))},commit={commit}"
+    return f"schedule-published={published_label(datetime.fromisoformat(row[0]))},commit={commit_label(commit)}"
 
 
 def needs_deploy(live_labels: Mapping[str, str], published_at: datetime, commit: str) -> bool:
     return not (
-        live_labels.get("schedule-published") == published_label(published_at) and live_labels.get("commit") == commit
+        live_labels.get("schedule-published") == published_label(published_at) and live_labels.get("commit") == commit_label(commit)
     )
 
 
