@@ -183,7 +183,6 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 **Static schedule pipeline**
 
 - A GitHub Actions job downloads the GTFS zip, processes it and builds the result into the container image, then deploys a new revision. The server reads the data from the image at startup and makes no network call for it.
-- Until the automation plan is built, the schedule is as fresh as the last deploy from the Mac. Every response's `sources` shows the schedule's published time, so staleness is visible.
 - Building into the image makes each schedule update atomic and versioned. Rolling back a bad schedule is rolling back a revision.
 - Schedule: planned updates are published at 3:00 AM Central, so run the job after that. Emergency schedule changes can land at any time, so the job also checks the "published" file several times a day and rebuilds only when it has changed.
 - Output: stations with their codes and names (for fuzzy lookup), routes, service calendars with exceptions, and departures by station and service. The output also records the schedule's published timestamp, which becomes the `schedule` `SourceStamp`, and a schema version.
@@ -195,6 +194,7 @@ What the live feeds showed on December 11, 2026 (one evening's sample):
 - **Sanity checks before deploy.** The job fails, and deploys nothing, if the processed schedule looks wrong: no stations, no stop times, a calendar that does not cover today, a station or departure count that drops sharply from the previous build, or more than 1% of stop times naming a trip or stop the zip does not define. A missing column, a short row or an unreadable date, time or number also fails the build, with the file and line named.
 - **Failures must be seen.** A failed job sends a notification. GitHub also turns off scheduled workflows in a repo with no activity for 60 days, so the job needs a keep-alive or a monthly check that it is still running.
 - **Pipeline credentials:** the job signs in to Google Cloud with Workload Identity Federation, so no long-lived Google key is stored in GitHub. If the static download needs the API key, it is a GitHub Actions secret.
+- Until the automation plan is built, the schedule is as fresh as the last deploy from the Mac. As of December 19, 2026, the deployed schedule was published 2026-12-10 02:20 Central. Every response's `sources` shows the schedule's published time, so staleness is visible.
 
 ## 7. Tools
 
@@ -287,7 +287,7 @@ Transport and auth are as in Architecture.
 - **Transport:** stateless, with JSON responses. The local run command is `uv run uvicorn commuter_mcp.app:create_app --factory --host 0.0.0.0 --port 8080`.
 - **TLS:** use Cloud Run's default `run.app` URL, which has a complete, publicly trusted certificate chain.
 - **Don't block** Anthropic's IP range `160.79.104.0/21`.
-- **Tested on December 19, 2026:** MCP Inspector (five tools, each with `readOnlyHint` and `openWorldHint`), Claude Code, and claude.ai as a custom connector all connected and answered a next-train question correctly, with sources.
+- **Tested on December 19, 2026:** MCP Inspector listed the five tools, each with `readOnlyHint` and `openWorldHint`, and `next_trains` for `CUS` returned departures with two sources. Claude Code and claude.ai, as a custom connector, both answered next-train questions correctly.
 - **Test order:** MCP Inspector, then Claude Code, then claude.ai. If the first two connect but claude.ai doesn't, the problem is sign-in discovery, not the server.
 
 ## 11. Secrets and config
