@@ -1,6 +1,6 @@
 # Deploy Automation: Design
 
-**Status:** draft, December 18, 2026.
+**Status:** approved by Carol, December 18, 2026. Plan: `docs/plans/2026-12-18-commuter-mcp-8-deploy-automation.md`.
 
 **Builds on:** `docs/specs/2026-12-18-deploy-from-mac-design.md` (plan 7), which must be built first: it creates the Google Cloud project, the image registry, the server's service account, the Dockerfile and the deploy script. It also builds on `docs/design.md` section 6 (Static schedule pipeline).
 
