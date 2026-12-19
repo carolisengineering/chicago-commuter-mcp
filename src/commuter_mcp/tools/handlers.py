@@ -25,8 +25,8 @@ def register_tools(registry: ToolRegistry, services: Services) -> None:
     @registry.register(
         "next_trains",
         "Upcoming trains from a station, with scheduled times and live times where the live feed has them. "
-        "Optionally filter by destination station, direction, or a start time (24-hour HH:MM). "
-        "Station names or codes are both accepted.",
+        "Optionally filter by line, destination station, direction, or a start time (24-hour HH:MM). "
+        "Station and line names or codes are both accepted.",
         {"station": "CENTRAL"},
     )
     async def next_trains(
@@ -35,8 +35,9 @@ def register_tools(registry: ToolRegistry, services: Services) -> None:
         direction: Literal["inbound", "outbound"] | None = None,
         after: Annotated[str | None, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = None,
         limit: Annotated[int, Field(ge=1, le=20)] = 5,
+        line: str | None = None,
     ) -> ToolResult:
-        return await services.departures.next_trains(station, to_station, direction, after, limit)
+        return await services.departures.next_trains(station, to_station, direction, after, limit, line)
 
     @registry.register(
         "train_status",

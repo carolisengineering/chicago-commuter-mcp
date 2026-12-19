@@ -135,21 +135,25 @@ class DeparturesService:
         direction: Direction | None = None,
         after: str | None = None,
         limit: int = 5,
+        line: str | None = None,
     ) -> ToolResult:
         """The next trains leaving a station. `after` is a 24-hour HH:MM; anything else raises ValueError.
 
         `after` means today, unless that moment is more than AFTER_ROLLOVER ago; then it means tomorrow.
+        With `line`, only that line's trains; a line that doesn't serve the station raises NotFound.
         """
         now = self._clock.now()
         start = now if after is None else self._start_at(after, now)
         origin = self._open_station(station, now)
         destination = self._stations.resolve(to_station) if to_station is not None else None
+        line_id = self._line_at(origin, line).id if line is not None else None
         merged, sources, notices = await self._merged(origin, destination)
         upcoming = sorted(
             (
                 d
                 for d in merged
                 if not d.terminates
+                and (line_id is None or d.line_id == line_id)
                 and (direction is None or d.direction == direction)
                 and instant(d.effective_time) >= instant(start)
             ),
@@ -158,6 +162,13 @@ class DeparturesService:
         if not upcoming:
             notices = (*notices, NO_DEPARTURES)
         return ToolResult(data={"station": origin, "departures": upcoming}, sources=sources, notices=notices)
+
+    def _line_at(self, station: Station, text: str) -> Line:
+        """The line the text names, which must serve the station."""
+        line = resolve_line(self._schedule, text)
+        if line.id not in station.line_ids:
+            raise NotFound(f"{station.name} is not on the {line.name}.", station.line_ids, [self._schedule.stamp()])
+        return line
 
     async def train_status(self, train_number: str, station: str, line: str | None = None) -> ToolResult:
         """One train at a station: its scheduled and live times. Picks the run nearest to now."""

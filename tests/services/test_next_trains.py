@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytest
 
-from commuter_mcp.domain.errors import NotFound, Unavailable
+from commuter_mcp.domain.errors import Ambiguous, NotFound, Unavailable
 from commuter_mcp.domain.model import TimeReading
 from tests.doubles import NOW, TZ, FixedClock, InMemoryFeed, svc, update
 
@@ -126,3 +126,28 @@ async def test_expired_schedule_lists_the_schedule():
     with pytest.raises(Unavailable) as e:
         await svc(clock=FixedClock(datetime(2028, 2, 1, 9, 0, tzinfo=TZ))).next_trains("CENTRAL")
     assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+async def test_line_keeps_only_that_lines_trains():
+    assert numbers(await svc().next_trains("CENTRAL", line="blue")) == [("BLUE", "100"), ("BLUE", "100")]
+
+
+async def test_limit_counts_only_the_lines_trains():
+    assert numbers(await svc().next_trains("CENTRAL", line="Red Line", limit=2)) == [("RED", "101"), ("RED", "103")]
+
+
+async def test_line_that_does_not_serve_the_station():
+    with pytest.raises(NotFound, match="North Gate is not on the Blue Line.") as e:
+        await svc().next_trains("NORTHGATE", line="BLUE")
+    assert e.value.candidates == ("RED",)
+    assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+async def test_line_with_no_departures_left_gives_the_notice():
+    r = await svc().next_trains("HARBOR", line="blue", direction="outbound")
+    assert r.data["departures"] == [] and r.notices == ("No departures found.",)
+
+
+async def test_ambiguous_line_passes_through():
+    with pytest.raises(Ambiguous):
+        await svc().next_trains("CENTRAL", line="line")

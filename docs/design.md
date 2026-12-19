@@ -1,6 +1,6 @@
 # chicago-commuter-mcp — Design
 
-Last updated December 16, 2026.
+Last updated December 18, 2026.
 
 ## 1. Overview
 
@@ -200,7 +200,7 @@ These are the starting tools. Parameters are proposals.
 
 | Tool | Answers | Service | Data used | Proposed parameters |
 | --- | --- | --- | --- | --- |
-| `next_trains` | "When's the next inbound train from my station?" | Departures | Schedule plus trip updates | `station`, optional `to_station`, optional `direction` (`inbound` or `outbound`), optional `after` (24-hour `HH:MM`, default now), optional `limit` |
+| `next_trains` | "When's the next inbound train from my station?" | Departures | Schedule plus trip updates | `station`, optional `to_station`, optional `direction` (`inbound` or `outbound`), optional `after` (24-hour `HH:MM`, default now), optional `limit`, optional `line` |
 | `train_status` | "Is my 5:40 on time?" | Departures | Schedule plus trip updates | `train_number`, `station`, optional `line` |
 | `line_status` | "Is the UP-N running normally?" | Line status | Alerts | `line` |
 | `train_location` | "Where is my train right now?" | Train location | Vehicle positions | `train_number`, optional `line` |
@@ -209,6 +209,7 @@ These are the starting tools. Parameters are proposals.
 - **`train_status` reports, it does not judge.** It returns a train's scheduled and live time at a station. The server does not know where the rider is, so it does not say whether they will make the train. This also keeps the tool clear of the "no accuracy claims" rule.
 - **No either/or parameters.** `train_status` takes a train number. A rider who knows only a departure time gets the train number from `next_trains` with `after`, which returns it with every departure.
 - **Train numbers repeat across lines.** In the schedule checked on December 11, 2026, 161 of 770 train numbers appear on more than one line (for example, 100 on two lines). A train is identified by line plus number. `train_status` usually gets the line from `station`. When the number alone is not enough, the tool returns an `ambiguous` error listing the lines, and the caller repeats the call with `line`. `train_location` has no station, so it asks for `line` whenever the number runs on more than one line today. Every departure in `next_trains` results includes its line.
+- **Line inputs are forgiving.** Every tool that takes a line accepts its ID ("MD-N", "md n"), its name, the name or ID with extra words ("Milwaukee District North"), or the start of each word of its name ("milwaukee north"). An exact ID or name always wins. A phrase that fits more than one line returns an `ambiguous` error listing them, and `next_trains` returns `not_found` for a line that doesn't serve the station.
 - **Which run:** a train number on a line runs once per service day. `train_status` reports the run in progress, or the next one if none is in progress, and states its service date in the result.
 - **Canceled and skipped trains are shown, not hidden.** A departure the realtime feed marks canceled, or a stop it marks skipped, appears in results with that status.
 - **Direction:** every departure is labeled inbound or outbound. Without `to_station` or `direction`, `next_trains` returns both directions.
