@@ -1,0 +1,13 @@
+# Local-only files that must never reach the image.
+.env
+.env.*
+.git
+.gitignore
+.superpowers
+metra-mcp-notes.md
+tests
+docs
+.venv
+.pytest_cache
+**/__pycache__
+# data/schedule.db is deliberately not listed: the image needs it.
