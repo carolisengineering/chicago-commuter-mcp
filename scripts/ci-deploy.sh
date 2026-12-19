@@ -57,7 +57,7 @@ fi
 mkdir -p data
 LIVE_IMAGE="$(uv run python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["spec"]["template"]["spec"]["containers"][0]["image"])' "${WORK_DIR}/service.json")"
 if ! docker pull "$LIVE_IMAGE" >&2; then
-  echo "live image not in the registry; run scripts/deploy.sh" >&2
+  echo "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh" >&2
   exit 1
 fi
 CONTAINER="$(docker create "$LIVE_IMAGE")"

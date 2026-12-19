@@ -139,7 +139,7 @@ def test_accept_smaller_only_for_a_manual_run_that_asks(repo, event, accept, exp
 def test_failed_pull_says_the_live_image_is_gone(repo):
     result, log = run_ci(repo, FAKE_PULL_FAIL="1")
     assert result.returncode == 1
-    assert "live image not in the registry" in result.stderr
+    assert "could not pull the live image (deleted from the registry?)" in result.stderr
     assert "buildx" not in log
 
 
