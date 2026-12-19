@@ -138,11 +138,11 @@ uv run python -m commuter_mcp.schedule.build "${BUILD_ARGS[@]}"
 
 # --- Image ----------------------------------------------------------------------
 step "Building and pushing the image (linux/amd64)"
+LABELS="$(uv run python scripts/deploy_steps.py labels --schedule data/schedule.db --commit "$COMMIT")"
 IMAGE="$(push_image "$PROJECT_ID" "$TAG")"
 
 # --- Deploy ---------------------------------------------------------------------
 step "Deploying ${SERVICE} to Cloud Run"
-LABELS="$(uv run python scripts/deploy_steps.py labels --schedule data/schedule.db --commit "$COMMIT")"
 gcloud run deploy "$SERVICE" \
   --image "$IMAGE" \
   --region "$REGION" \
