@@ -30,6 +30,7 @@ RECENT_RUN_WINDOW = timedelta(minutes=30)  # a train that left this recently is 
 # tomorrow morning, while a time that has only just passed still means today.
 AFTER_ROLLOVER = timedelta(hours=1)
 _HH_MM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+_NOT_LETTER_OR_DIGIT = re.compile(r"[^a-z0-9]+")
 
 
 def instant(moment: datetime) -> datetime:
@@ -63,13 +64,58 @@ def normalize_train_number(text: str) -> str:
     return number
 
 
+def _line_words(text: str) -> tuple[str, ...]:
+    """Lowercase words, split at every run of characters other than letters and digits."""
+    return tuple(_NOT_LETTER_OR_DIGIT.sub(" ", text.casefold()).split())
+
+
+def _is_exactly(query: tuple[str, ...], line: Line) -> bool:
+    """The line's ID or name, compared word for word or with the spaces taken out ("mdn" for "MD-N")."""
+    return any(query == words or "".join(query) == "".join(words) for words in _id_and_name(line))
+
+
+def _contains(query: tuple[str, ...], line: Line) -> bool:
+    """The words of the line's ID or name appear in the query in order, with other words allowed."""
+    return any(_appear_in_order(words, query) for words in _id_and_name(line))
+
+
+def _starts_words_of(query: tuple[str, ...], line: Line) -> bool:
+    """Each query word starts one of the name's words, in order ("milw north")."""
+    remaining = iter(_line_words(line.name))
+    return all(any(word.startswith(wanted) for word in remaining) for wanted in query)
+
+
+def _id_and_name(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return _line_words(line.id), _line_words(line.name)
+
+
+def _appear_in_order(wanted: tuple[str, ...], words: tuple[str, ...]) -> bool:
+    remaining = iter(words)
+    return bool(wanted) and all(word in remaining for word in wanted)
+
+
+# Looser tiers are tried only when stricter ones match nothing, so an exact name never ties with a longer one.
+_LINE_MATCH_TIERS = (_is_exactly, _contains, _starts_words_of)
+
+
 def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
-    """Match a line ID or name without regard to case; no match raises NotFound listing the line IDs."""
-    wanted = text.strip().casefold()
+    """The one line the text means, by ID, by name, or by the start of each word of the name.
+
+    Raises Ambiguous listing the line IDs when a phrase fits more than one line, and NotFound
+    listing every line ID when nothing fits or the text is blank.
+    """
     lines = schedule.lines()
-    for line in lines:
-        if wanted in (line.id.casefold(), line.name.casefold()):
-            return line
+    query = _line_words(text)
+    for fits in _LINE_MATCH_TIERS if query else ():
+        found = [line for line in lines if fits(query, line)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise Ambiguous(
+                f'More than one line matched "{text.strip()}".',
+                sorted(line.id for line in found),
+                [schedule.stamp()],
+            )
     raise NotFound(f'No line matched "{text.strip()}".', [line.id for line in lines], [schedule.stamp()])
 
 
