@@ -1,7 +1,7 @@
 """Departures at a station: the schedule, with live times laid over it."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -31,6 +31,8 @@ RECENT_RUN_WINDOW = timedelta(minutes=30)  # a train that left this recently is 
 AFTER_ROLLOVER = timedelta(hours=1)
 _HH_MM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 _NOT_LETTER_OR_DIGIT = re.compile(r"[^a-z0-9]+")
+# Words riders add around a line's name ("the Harbor line"); ignored unless they are all the input has.
+_FILLER_WORDS = frozenset({"the", "line", "lines", "train", "trains"})
 
 
 def instant(moment: datetime) -> datetime:
@@ -71,7 +73,11 @@ def _line_words(text: str) -> tuple[str, ...]:
 
 def _is_exactly(query: tuple[str, ...], line: Line) -> bool:
     """The line's ID or name, compared word for word or with the spaces taken out ("mdn" for "MD-N")."""
-    return any(query == words or "".join(query) == "".join(words) for words in _id_and_name(line))
+    return any(
+        wanted == words or "".join(wanted) == "".join(words)
+        for wanted in {query, _meaningful(query)}
+        for words in _id_and_name(line)
+    )
 
 
 def _contains(query: tuple[str, ...], line: Line) -> bool:
@@ -79,10 +85,28 @@ def _contains(query: tuple[str, ...], line: Line) -> bool:
     return any(_appear_in_order(words, query) for words in _id_and_name(line))
 
 
+def _has_whole_words_of(query: tuple[str, ...], line: Line) -> bool:
+    """Each query word is one of the line's ID words, or one of its name's words in order ("PR North")."""
+    return _words_fit(query, line, lambda wanted, word: wanted == word)
+
+
 def _starts_words_of(query: tuple[str, ...], line: Line) -> bool:
-    """Each query word starts one of the name's words, in order ("milw north")."""
+    """Each query word is one of the line's ID words, or starts one of its name's words in order ("milw north").
+
+    A single letter only starts a word when it is the whole word, so "e" alone picks nothing.
+    """
+    return _words_fit(query, line, lambda wanted, word: word == wanted or (len(wanted) > 1 and word.startswith(wanted)))
+
+
+def _words_fit(query: tuple[str, ...], line: Line, fits: Callable[[str, str], bool]) -> bool:
+    id_words = set(_line_words(line.id))
     remaining = iter(_line_words(line.name))
-    return all(any(word.startswith(wanted) for word in remaining) for wanted in query)
+    return all(wanted in id_words or any(fits(wanted, word) for word in remaining) for wanted in _meaningful(query))
+
+
+def _meaningful(query: tuple[str, ...]) -> tuple[str, ...]:
+    """The query without filler words, unless filler is all it has."""
+    return tuple(word for word in query if word not in _FILLER_WORDS) or query
 
 
 def _id_and_name(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -94,8 +118,27 @@ def _appear_in_order(wanted: tuple[str, ...], words: tuple[str, ...]) -> bool:
     return bool(wanted) and all(word in remaining for word in wanted)
 
 
+def _join_split_words(query: tuple[str, ...], lines: Sequence[Line]) -> tuple[str, ...]:
+    """Join two neighboring words where together they make a word of some line's name ("north west")."""
+    name_words = {word for line in lines for word in _line_words(line.name)}
+    joined: list[str] = []
+    for word in query:
+        if joined and joined[-1] + word in name_words:
+            joined[-1] += word
+        else:
+            joined.append(word)
+    return tuple(joined)
+
+
 # Looser tiers are tried only when stricter ones match nothing, so an exact name never ties with a longer one.
-_LINE_MATCH_TIERS = (_is_exactly, _contains, _starts_words_of)
+# A tier that doesn't settle picks a line only when it finds exactly one; otherwise the next tier decides,
+# so "PR North" means Prairie North while "north" alone still lists every line it could mean.
+_LINE_MATCH_TIERS: tuple[tuple[Callable[[tuple[str, ...], Line], bool], bool], ...] = (
+    (_is_exactly, True),
+    (_contains, True),
+    (_has_whole_words_of, False),
+    (_starts_words_of, True),
+)
 
 
 def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
@@ -105,12 +148,12 @@ def resolve_line(schedule: ScheduleRepository, text: str) -> Line:
     listing every line ID when nothing fits or the text is blank.
     """
     lines = schedule.lines()
-    query = _line_words(text)
-    for fits in _LINE_MATCH_TIERS if query else ():
+    query = _join_split_words(_line_words(text), lines)
+    for fits, settles in _LINE_MATCH_TIERS if query else ():
         found = [line for line in lines if fits(query, line)]
         if len(found) == 1:
             return found[0]
-        if found:
+        if found and settles:
             raise Ambiguous(
                 f'More than one line matched "{text.strip()}".',
                 sorted(line.id for line in found),

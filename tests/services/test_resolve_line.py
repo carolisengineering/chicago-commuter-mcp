@@ -56,9 +56,41 @@ def test_a_phrase_that_fits_several_lines_is_ambiguous(text, ids):
     assert [s.name for s in e.value.sources] == ["schedule"]
 
 
-@pytest.mark.parametrize("text", ["green", "", "  ", "--", "lakeshore express"])
+@pytest.mark.parametrize("text", ["green", "", "  ", "--", "lakeshore express", "line", "the line"])
 def test_no_match_lists_every_line(text):
     with pytest.raises(NotFound) as e:
         resolve_line(Lines(), text)
     assert set(e.value.candidates) == {line.id for line in LINES}
     assert [s.name for s in e.value.sources] == ["schedule"]
+
+
+@pytest.mark.parametrize(
+    "text, line_id",
+    [
+        # an ID word with a name word, the way riders often say lines
+        ("PR North", "PR-N"),
+        ("LK West", "LK-W"),
+        # filler words around an otherwise matching phrase
+        ("harb line", "HX"),
+        ("lkn line", "LK-N"),
+        ("the Harbor line", "HX"),
+        ("prairie northwest line", "PR-NW"),
+        # a compound word split in two
+        ("Prairie North West line", "PR-NW"),
+        ("Prairie North West train to Central", "PR-NW"),
+    ],
+)
+def test_matches_spoken_forms(text, line_id):
+    assert resolve_line(Lines(), text).id == line_id
+
+
+@pytest.mark.parametrize("text, ids", [("PR", ("PR-N", "PR-NW")), ("LK", ("LK-N", "LK-W"))])
+def test_a_shared_id_word_alone_is_ambiguous(text, ids):
+    with pytest.raises(Ambiguous) as e:
+        resolve_line(Lines(), text)
+    assert e.value.candidates == ids
+
+
+def test_a_single_letter_does_not_pick_a_line_by_the_start_of_its_name():
+    with pytest.raises(NotFound):
+        resolve_line(Lines(), "h")

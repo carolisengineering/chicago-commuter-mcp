@@ -46,6 +46,15 @@ The rider also said "Milwaukee District North", but the schedule names that line
 
 **Spec:** the tools table in `docs/design.md` adds the optional `line` to `next_trains`, and a short note says line inputs accept an ID, a name or the start of the name's words, with an `ambiguous` error when a phrase fits more than one line.
 
+## Amended after the final review (December 18, 2026)
+
+Trying rider phrases against the real line names showed common forms still failing. Matching now also:
+
+- ignores the filler words "the", "line", "lines", "train" and "trains", unless they are all the input has;
+- joins two neighboring words when together they make a word of some line's name ("North West");
+- has a tier between 2 and 3 where each input word is one of the line's ID words or a whole word of its name, in order ("UP North"). It picks a line only when exactly one fits; otherwise tier 3 decides, so an ambiguity still lists every line a phrase could mean;
+- in tier 3, also accepts the line's ID words, and a single letter only matches a whole word.
+
 ## Left to the builder
 
 - Tests against the sample lines (Red Line and Blue Line), covering: a line given to `next_trains`, a line that doesn't serve the station, each matching tier, a tie that is ambiguous, and blank input. Plus one test that shows "red" now finds the Red Line in `train_status`.
