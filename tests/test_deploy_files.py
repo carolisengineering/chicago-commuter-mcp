@@ -45,5 +45,13 @@ def test_cleanup_policy_keeps_four_images():
 
 def test_dry_run_prints_the_real_commit_label():
     script = (ROOT / "scripts" / "deploy.sh").read_text()
-    assert 'echo "commit label: ${COMMIT}"' not in script
-    assert "commit label: $(uv run python scripts/deploy_steps.py commit-label --commit" in script
+    lines = script.splitlines()
+    # On its own line, so a failing uv or Python stops the script instead of printing an empty label.
+    assert 'COMMIT_LABEL="$(uv run python scripts/deploy_steps.py commit-label --commit "$COMMIT")"' in lines
+    assert 'echo "commit label: ${COMMIT_LABEL}"' in lines
+
+
+def test_check_live_comment_matches_its_default():
+    lib = (ROOT / "scripts" / "deploy-lib.sh").read_text()
+    assert "LIVE_FEED_RETRY_SECONDS:-60" not in lib
+    assert "(60 when unset; must be a whole number)" in lib

@@ -61,7 +61,7 @@ post_mcp() {
 
 # check_live HOST: ask the live service for its tools (expect exactly 5), then ask line_status about
 # the first line and expect alerts. If the feed is unavailable, try once more after
-# ${LIVE_FEED_RETRY_SECONDS:-60} seconds.
+# LIVE_FEED_RETRY_SECONDS seconds (60 when unset; must be a whole number).
 # Prints one line to stderr per kind of failure, and never prints the response body.
 check_live() {
   local host="${1:?check_live needs a host}" wait="${LIVE_FEED_RETRY_SECONDS-60}" body_file code=0
