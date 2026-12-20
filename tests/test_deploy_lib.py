@@ -77,6 +77,7 @@ def test_check_live_retries_a_feed_blip(fake_bin, tmp_path):
     result = run(fake_bin, tmp_path, "check_live example.run.app", FAKE_FEED_STATES="unavailable ok")
     assert result.returncode == 0
     assert result.stderr == ""
+    assert "trying again in 0 seconds" in result.stdout
     assert (tmp_path / "log").read_text().count("feed-state") == 2
 
 
