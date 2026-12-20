@@ -16,7 +16,7 @@ Run `scripts/setup-gcp.sh`. It skips anything that already exists, so it is safe
 
 - the project, linked to the billing account;
 - seven APIs: Cloud Run, IAM, Artifact Registry, Secret Manager, the billing budget API, IAM Service Account Credentials and Security Token Service (the last two are for the GitHub sign-in);
-- a Docker registry, with a cleanup policy that keeps the 2 newest images (so the previous one stays for rollback) and runs about daily;
+- a Docker registry, with a cleanup policy that keeps the 4 newest images (so the last 3 revisions stay available for rollback) and runs about daily;
 - a service account for the server;
 - the secret holding the feed key, access granted to that service account only;
 - a budget of $1 a month for this project, with alerts at 50%, 90% and 100%;
@@ -55,7 +55,7 @@ Timer runs compare two labels on the live service, `schedule-published` (UTC, `Y
 
 A CI deploy changes only the image and the labels. It sends all traffic to the new revision and runs the live check at the service's predictable host: `tools/list` must return five tools, and `line_status` about the first line must return alerts. It tries once more after 60 seconds if the feed is unavailable. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
 
-The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 2 newest images. If the live image is gone, the run fails with "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh". If the service cannot be read (it does not exist yet, or the account lacks access), it fails with gcloud's error and "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh."
+The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 4 newest images. If the live image is gone, the run fails with "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh". If the service cannot be read (it does not exist yet, or the account lacks access), it fails with gcloud's error and "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh."
 
 GitHub signs in to Google Cloud with Workload Identity Federation, with no stored key. Only a run on main can do it.
 
@@ -104,7 +104,7 @@ For an emergency, list revisions with `gcloud run revisions list --service commu
 
 `gcloud run services update-traffic commuter-mcp --region us-central1 --project chicago-commuter-mcp --to-revisions <revision>=100`
 
-This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again. A timer run deploys only when the schedule's published time or the commit differs from the live service's labels, and pinning traffic changes neither. So a pin lasts until the next push to main, the next new schedule publish, or a manual run, whichever comes first. To hold a rollback, revert on main. The registry keeps only the 2 newest images, which limits how far back a revision's image still exists.
+This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again. A timer run deploys only when the schedule's published time or the commit differs from the live service's labels, and pinning traffic changes neither. So a pin lasts until the next push to main, the next new schedule publish, or a manual run, whichever comes first. To hold a rollback, revert on main. The registry keeps only the 4 newest images, which limits how far back a revision's image still exists.
 
 ## Checking
 

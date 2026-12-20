@@ -26,3 +26,12 @@ def test_image_installs_the_project_non_editable():
 def test_ci_credentials_file_is_ignored_by_git_and_docker():
     for name in (".gitignore", ".dockerignore"):
         assert "gha-creds-*.json" in (ROOT / name).read_text().splitlines()
+
+
+def test_cleanup_policy_keeps_four_images():
+    script = (ROOT / "scripts" / "setup-gcp.sh").read_text()
+    assert '"keepCount": 4' in script
+    assert "keep-newest-4" in script
+    for text in (script, (ROOT / "docs" / "deploy.md").read_text()):
+        assert 'keepCount": 2' not in text
+        assert "2 newest" not in text

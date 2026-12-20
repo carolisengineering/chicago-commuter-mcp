@@ -2,7 +2,7 @@
 # One-time Google Cloud setup for the commuter MCP server.
 #
 # Creates (or confirms) the project, billing link, APIs, Artifact Registry
-# repository, its cleanup policy (keep the 2 newest images), the server service
+# repository, its cleanup policy (keep the 4 newest images), the server service
 # account, the secret, that account's access to the secret only, the secret's
 # value, and a monthly budget.
 #
@@ -161,10 +161,10 @@ else
 fi
 
 # --- Cleanup policy ----------------------------------------------------------
-# Keep the 2 newest image versions (the previous one stays for rollback) and
+# Keep the 4 newest image versions (the last 3 revisions stay available for rollback) and
 # delete the rest. Keep rules win over Delete rules. Setting the same policy
 # again is harmless, so it is applied on every run.
-step "Cleanup policy (keep 2 newest images)"
+step "Cleanup policy (keep 4 newest images)"
 policy_file="$(mktemp)"
 prev_exit_trap="$(trap -p EXIT | sed -e "s/^trap -- '//" -e "s/' EXIT\$//")"
 # shellcheck disable=SC2064
@@ -177,9 +177,9 @@ cat > "$policy_file" <<'JSON'
     "condition": {"tagState": "ANY"}
   },
   {
-    "name": "keep-newest-2",
+    "name": "keep-newest-4",
     "action": {"type": "Keep"},
-    "mostRecentVersions": {"keepCount": 2}
+    "mostRecentVersions": {"keepCount": 4}
   }
 ]
 JSON
