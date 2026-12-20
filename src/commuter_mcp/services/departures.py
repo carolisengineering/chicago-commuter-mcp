@@ -310,7 +310,7 @@ class DeparturesService:
         moment = stop.departure or stop.arrival
         if moment is None:
             return departure
-        return replace(departure, live=TimeReading(moment, "live"))
+        return replace(departure, live=TimeReading(moment, "live"), status="running")
 
     def _looks_skewed(self, updates: tuple[TripUpdate, ...], tz: ZoneInfo) -> bool:
         """True when the feed has many trips and fewer than half are trains the schedule runs on that line."""

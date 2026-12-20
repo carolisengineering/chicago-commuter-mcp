@@ -24,6 +24,8 @@ FAKES = {
         '  *decide*) [ -n "$FAKE_DECIDE_FAIL" ] && { echo "bad published file" >&2; exit 1; }; echo "$FAKE_DECIDE" ;;\n'
         '  *labels*) echo "commit=abc" ;;\n'
         '  *count-tools*) echo 5 ;;\n'
+        '  *first-line*) echo LINE-A ;;\n'
+        '  *feed-state*) echo "${FAKE_FEED_STATE-ok}" ;;\n'
         '  *schedule.build*) mkdir -p data; echo db > data/schedule.db ;;\n'
         "esac\n"
     ),
@@ -74,6 +76,7 @@ def run_ci(repo, **env):
         "FAKE_LOG": str(log),
         "FAKE_SERVICE": "commuter-mcp",
         "FAKE_DECIDE": "deploy",
+        "LIVE_FEED_RETRY_SECONDS": "0",
         "GITHUB_EVENT_NAME": "push",
         "GITHUB_SHA": "abc123",
         "GCP_PROJECT_ID": "proj",
@@ -113,6 +116,15 @@ def test_unchanged_schedule_event_skips(repo):
     result, log = run_ci(repo, GITHUB_EVENT_NAME="schedule", FAKE_DECIDE="skip")
     assert result.returncode == 0
     assert "Schedule and commit unchanged; nothing to deploy." in result.stdout
+    assert "Live check:" in result.stdout
+    assert "tools/list" in log
+    assert "docker" not in log
+
+
+def test_unchanged_schedule_event_fails_when_the_live_feed_is_down(repo):
+    result, log = run_ci(repo, GITHUB_EVENT_NAME="schedule", FAKE_DECIDE="skip", FAKE_FEED_STATE="unavailable")
+    assert result.returncode != 0
+    assert "alerts feed is unavailable" in result.stderr
     assert "docker" not in log
 
 

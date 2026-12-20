@@ -49,6 +49,7 @@ if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
     --commit "$GITHUB_SHA")"
   if [[ "$decision" == "skip" ]]; then
     echo "Schedule and commit unchanged; nothing to deploy."
+    check_live "$(service_host "$GCP_PROJECT_NUMBER")"
     exit 0
   fi
 fi

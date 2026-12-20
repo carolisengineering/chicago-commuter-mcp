@@ -19,7 +19,7 @@ def test_sample_schedule_departures_at_central():
     assert got[1].scheduled == TimeReading(datetime(2027, 3, 10, 17, 40, tzinfo=TZ), "scheduled")
     assert (got[0].direction, got[0].headsign) == ("inbound", "Central Terminal")
     assert (got[1].direction, got[1].headsign) == ("outbound", "Northfield")
-    assert all(d.live is None and d.status == "running" for d in got)
+    assert all(d.live is None and d.status == "scheduled" for d in got)
 
 
 def test_sample_schedule_to_station_filter():

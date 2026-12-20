@@ -56,12 +56,14 @@ def _decode[T](
     tz: ZoneInfo,
     source: str,
     read_entity: Callable[[pb.FeedEntity, datetime, ZoneInfo], T | None],
+    inspect: Callable[[pb.FeedMessage], None] | None = None,
 ) -> FeedSnapshot[T]:
     """Parse a feed message and read its entities.
 
     A message that does not parse, or whose header timestamp is missing or out of range, is
     Unavailable. An entity that cannot be read is skipped and counted; the feed is Unavailable
-    only when nothing was read and at least one entity was skipped for that reason.
+    only when nothing was read and at least one entity was skipped for that reason. `inspect`, when
+    given, sees the parsed message, deleted entities included, before any entity is read.
     """
     try:
         message = pb.FeedMessage()
@@ -71,6 +73,8 @@ def _decode[T](
         fetched_at = _at(message.header.timestamp, tz)
     except (DecodeError, *_ENTITY_ERRORS):
         raise Unavailable(_UNREADABLE) from None
+    if inspect is not None:
+        inspect(message)
     items: list[T] = []
     malformed = 0
     for entity in message.entity:
@@ -93,6 +97,52 @@ def _decode[T](
 def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str | None:
     """The train number, or None when the entity has neither a vehicle label nor a trip ID."""
     return _text(vehicle.label) or train_number_from_trip_id(_text(trip.trip_id)) or None
+
+
+_MAX_LOGGED_TRAINS = 5
+
+
+def _log_unusual_trips(message: pb.FeedMessage) -> None:
+    """Log one INFO line when the trip updates hold anything but plain scheduled trips.
+
+    Counts trips by their schedule relationship (other than SCHEDULED), skipped stops, and
+    deleted entities, and names the first few trains. Logs nothing when all counts are zero.
+    """
+    counts: dict[str, int] = {}
+    skipped_stops = deleted = 0
+    trains: list[str] = []
+    for entity in message.entity:
+        unusual = False
+        if entity.is_deleted:
+            deleted += 1
+            unusual = True
+        if entity.HasField("trip_update"):
+            tu = entity.trip_update
+            if (relationship := tu.trip.schedule_relationship) != pb.TripDescriptor.SCHEDULED:
+                name = pb.TripDescriptor.ScheduleRelationship.Name(relationship).lower()
+                counts[name] = counts.get(name, 0) + 1
+                unusual = True
+            if skipped := sum(stu.schedule_relationship == _SKIPPED for stu in tu.stop_time_update):
+                skipped_stops += skipped
+                unusual = True
+            if unusual:
+                try:
+                    number = _train_number(tu.trip, tu.vehicle)
+                except ValueError:
+                    number = None
+                if number is not None:
+                    trains.append(number)
+    if skipped_stops:
+        counts["skipped stops"] = skipped_stops
+    if deleted:
+        counts["deleted"] = deleted
+    if not counts:
+        return
+    logger.info(
+        "Unusual trips in the trip_updates feed: %s; trains %s",
+        ", ".join(f"{name}={count}" for name, count in counts.items()),
+        ", ".join(list(dict.fromkeys(trains))[:_MAX_LOGGED_TRAINS]),
+    )
 
 
 def _service_date(trip: pb.TripDescriptor, fetched_at: datetime) -> date:
@@ -183,7 +233,7 @@ def _alert(entity: pb.FeedEntity, fetched_at: datetime, tz: ZoneInfo) -> Alert |
 
 
 def decode_trip_updates(raw: bytes, tz: ZoneInfo) -> FeedSnapshot[TripUpdate]:
-    return _decode(raw, tz, "trip_updates", _trip_update)
+    return _decode(raw, tz, "trip_updates", _trip_update, _log_unusual_trips)
 
 
 def decode_vehicle_positions(raw: bytes, tz: ZoneInfo) -> FeedSnapshot[VehiclePosition]:

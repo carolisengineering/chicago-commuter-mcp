@@ -86,11 +86,11 @@ class CachingRealtimeFeed:
     async def _get[T](self, name: str, fetch: Callable[[], Awaitable[FeedSnapshot[T]]]) -> FeedSnapshot[T]:
         entry = self._entries[name]
         if (fresh := self._fresh(entry)) is not None:
-            return self._usable(fresh)
+            return self._usable(name, fresh)
         if entry.task is None:
             now = self._clock.now()
             if entry.attempted_at is not None and now - entry.attempted_at < self._ttl:
-                return self._last_good(entry)
+                return self._last_good(name, entry)
             # Stamped before the fetch starts: the attempt counts toward the polling limit
             # whatever happens to the callers.
             entry.attempted_at = now
@@ -98,8 +98,8 @@ class CachingRealtimeFeed:
             entry.task.add_done_callback(lambda task: self._finished(entry, task))
         await asyncio.shield(entry.task)
         if (fresh := self._fresh(entry)) is not None:
-            return self._usable(fresh)
-        return self._last_good(entry)
+            return self._usable(name, fresh)
+        return self._last_good(name, entry)
 
     async def _refresh[T](
         self, name: str, entry: _Entry, fetch: Callable[[], Awaitable[FeedSnapshot[T]]], attempted_at: datetime
@@ -130,14 +130,21 @@ class CachingRealtimeFeed:
         if not task.cancelled():
             task.exception()  # retrieved here, so it is never reported as unretrieved
 
-    def _last_good[T](self, entry: _Entry) -> FeedSnapshot[T]:
+    def _last_good[T](self, name: str, entry: _Entry) -> FeedSnapshot[T]:
         if entry.fetched is not None and self._clock.now() - entry.fetched.at < self._max_stale:
-            return self._usable(entry.fetched.snapshot)
+            return self._usable(name, entry.fetched.snapshot)
         raise Unavailable(_UNAVAILABLE) from entry.error
 
-    def _usable[T](self, snapshot: FeedSnapshot[T]) -> FeedSnapshot[T]:
+    def _usable[T](self, name: str, snapshot: FeedSnapshot[T]) -> FeedSnapshot[T]:
         """Return the snapshot only if its own stamp is less than `max_stale` old."""
-        if self._clock.now() - snapshot.stamp.last_updated >= self._max_stale:
+        age = self._clock.now() - snapshot.stamp.last_updated
+        if age >= self._max_stale:
+            logger.warning(
+                "The %s feed's data is %d seconds old (limit %d); not serving it",
+                name,
+                age.total_seconds(),
+                self._max_stale.total_seconds(),
+            )
             raise Unavailable(_UNAVAILABLE)
         return snapshot
 

@@ -5,6 +5,8 @@ Usage:
   python scripts/deploy_steps.py decide --published-file PATH --service-json PATH --commit SHA
   python scripts/deploy_steps.py keepalive --last-change ISO8601
   python scripts/deploy_steps.py count-tools   (reads a tools/list reply on standard input)
+  python scripts/deploy_steps.py first-line    (reads a line_status reply on standard input)
+  python scripts/deploy_steps.py feed-state    (reads a line_status reply on standard input)
 
 Each subcommand prints only its answer.
 """
@@ -63,15 +65,46 @@ def keepalive_notice(last_change: datetime, now: datetime) -> str | None:
     )
 
 
-def tool_count(body: str) -> int:
-    """Tools in a `tools/list` reply, as plain JSON or server-sent events (the last `data:` line wins)."""
+def _reply(body: str) -> dict:
+    """The JSON-RPC reply in a response body, as plain JSON or server-sent events (the last `data:` line wins)."""
     text = body.strip()
     if not text.startswith("{"):
         data = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
         if not data:
             raise ValueError("no data line in the reply")
         text = data[-1]
-    return len(json.loads(text)["result"]["tools"])
+    return json.loads(text)
+
+
+def tool_count(body: str) -> int:
+    """Tools in a `tools/list` reply."""
+    return len(_reply(body)["result"]["tools"])
+
+
+def tool_envelope(body: str) -> dict:
+    """The envelope a tool returned, from a `tools/call` reply."""
+    envelope = json.loads(_reply(body)["result"]["content"][0]["text"])
+    if not isinstance(envelope, dict):
+        raise ValueError("the tool reply is not an envelope")
+    return envelope
+
+
+def first_line(envelope: Mapping) -> str:
+    """The first line ID that a not_found reply lists as a candidate."""
+    error = envelope.get("error") or {}
+    candidates = error.get("candidates") or []
+    if error.get("kind") != "not_found" or not candidates:
+        raise ValueError("the reply lists no candidates")
+    return str(candidates[0])
+
+
+def feed_state(envelope: Mapping) -> str:
+    """`ok` when the reply has data, `unavailable` when the feed is down, `error` for any other error."""
+    if envelope.get("data") is not None and "error" not in envelope:
+        return "ok"
+    if (envelope.get("error") or {}).get("kind") == "unavailable":
+        return "unavailable"
+    return "error"
 
 
 def _decide(args: argparse.Namespace) -> int:
@@ -103,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     keepalive.add_argument("--last-change", required=True)
 
     commands.add_parser("count-tools")
+    commands.add_parser("first-line")
+    commands.add_parser("feed-state")
 
     args = parser.parse_args(argv)
     if args.command == "labels":
@@ -116,8 +151,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         notice = keepalive_notice(last_change, datetime.now(UTC))
         if notice:
             print(notice)
-    else:
+    elif args.command == "count-tools":
         print(tool_count(sys.stdin.read()))
+    else:
+        try:
+            envelope = tool_envelope(sys.stdin.read())
+            print(first_line(envelope) if args.command == "first-line" else feed_state(envelope))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):  # never echo the reply
+            print(f"Cannot read the {args.command} answer from the reply.", file=sys.stderr)
+            return 1
     return 0
 
 

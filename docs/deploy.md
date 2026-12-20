@@ -16,7 +16,7 @@ Run `scripts/setup-gcp.sh`. It skips anything that already exists, so it is safe
 
 - the project, linked to the billing account;
 - seven APIs: Cloud Run, IAM, Artifact Registry, Secret Manager, the billing budget API, IAM Service Account Credentials and Security Token Service (the last two are for the GitHub sign-in);
-- a Docker registry, with a cleanup policy that keeps the 2 newest images (so the previous one stays for rollback) and runs about daily;
+- a Docker registry, with a cleanup policy that keeps the 4 newest images (so the last 3 revisions stay available for rollback) and runs about daily;
 - a service account for the server;
 - the secret holding the feed key, access granted to that service account only;
 - a budget of $1 a month for this project, with alerts at 50%, 90% and 100%;
@@ -51,11 +51,11 @@ Every deploy run (push, timer or manual) runs the tests first, through `test.yml
 
 `test.yml` runs on every pull request. Deploy runs never overlap (concurrency group `deploy`). GitHub keeps only one waiting run per group, so a newer run replaces a waiting one. If a waiting manual run with the box checked is replaced, run it again.
 
-Timer runs compare two labels on the live service, `schedule-published` (UTC, `YYYYMMDDtHHMMSSz`) and `commit` (the first 40 characters of the commit ID; Cloud Run label values allow at most 63, and this repo's IDs have 64), with the published file and main's commit. If both match, the run ends with "Schedule and commit unchanged; nothing to deploy."
+Timer runs compare two labels on the live service, `schedule-published` (UTC, `YYYYMMDDtHHMMSSz`) and `commit` (the first 40 characters of the commit ID; Cloud Run label values allow at most 63, and this repo's IDs have 64), with the published file and main's commit. If both match, the run prints "Schedule and commit unchanged; nothing to deploy." and then runs the live check (see below). A broken service or feed fails the run, and GitHub emails within about 4 hours. GitHub may start timer runs late, or skip one, under load.
 
-A CI deploy changes only the image and the labels. It sends all traffic to the new revision and checks that `tools/list` returns five tools at the service's predictable host. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
+A CI deploy changes only the image and the labels. It sends all traffic to the new revision and runs the live check at the service's predictable host: `tools/list` must return five tools, and `line_status` about the first line must answer from the alerts feed (no alerts posted is fine). It tries once more after 60 seconds if the feed is unavailable. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
 
-The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 2 newest images. If the live image is gone, the run fails with "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh". If the service cannot be read (it does not exist yet, or the account lacks access), it fails with gcloud's error and "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh."
+The previous build, for the sharp-drop check, comes from the live image's `/app/data/schedule.db`. The registry keeps only the 4 newest images. If the live image is gone, the run fails with "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh". If the service cannot be read (it does not exist yet, or the account lacks access), it fails with gcloud's error and "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh."
 
 GitHub signs in to Google Cloud with Workload Identity Federation, with no stored key. Only a run on main can do it.
 
@@ -71,7 +71,7 @@ GitHub emails the person who triggered the run. For timer runs, that is the pers
 
 - **Tests:** a test failed. Nothing was deployed.
 - **The Google sign-in step (google-github-actions/auth):** the sign-in was refused. Check that the repository variables are set and that `scripts/setup-gcp.sh` ran (see "One-time setup").
-- **Deploy:** read the last lines of the log. Common messages: "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh." (no service yet, or no access to it), "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), and a failed five-tool check after the deploy.
+- **Deploy:** read the last lines of the log. Common messages: "Could not read the commuter-mcp service. If it does not exist yet, run scripts/deploy.sh first, then rerun scripts/setup-gcp.sh." (no service yet, or no access to it), "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh" (run the Mac script once), `The schedule has N departures, down from M.` (see the next section), a failed five-tool check after the deploy, and "the live service answered, but its alerts feed is unavailable (checked twice, 60 seconds apart)." (usual causes: the upstream feed is down, the feed key no longer works (see "Rotating the key"), or the feed's own timestamp is more than 5 minutes old; the service's logs say which: look for "not serving it" or "Refresh of the alerts feed failed").
 
 ## When the schedule shrinks sharply
 
@@ -104,7 +104,7 @@ For an emergency, list revisions with `gcloud run revisions list --service commu
 
 `gcloud run services update-traffic commuter-mcp --region us-central1 --project chicago-commuter-mcp --to-revisions <revision>=100`
 
-This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again. A timer run deploys only when the schedule's published time or the commit differs from the live service's labels, and pinning traffic changes neither. So a pin lasts until the next push to main, the next new schedule publish, or a manual run, whichever comes first. To hold a rollback, revert on main. The registry keeps only the 2 newest images, which limits how far back a revision's image still exists.
+This works at once, but only until the next automated deploy, which sends all traffic to the newest revision again. A timer run deploys only when the schedule's published time or the commit differs from the live service's labels, and pinning traffic changes neither. So a pin lasts until the next push to main, the next new schedule publish, or a manual run, whichever comes first. To hold a rollback, revert on main. The registry keeps only the 4 newest images, which limits how far back a revision's image still exists.
 
 ## Checking
 
