@@ -110,7 +110,7 @@ echo "tag:      ${TAG}"
 echo "image:    ${IMAGE}"
 
 # --- Settings file, before anything is pushed -----------------------------------
-# A bad .env must fail here: every push past the registry's 2-image limit
+# A bad .env must fail here: every push past the registry's 4-image limit
 # evicts a rollback image.
 step "Writing the settings file"
 [[ -f .env ]] || die ".env not found in $(pwd). Is this script inside the repo's scripts/ directory?"

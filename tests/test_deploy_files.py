@@ -32,6 +32,12 @@ def test_cleanup_policy_keeps_four_images():
     script = (ROOT / "scripts" / "setup-gcp.sh").read_text()
     assert '"keepCount": 4' in script
     assert "keep-newest-4" in script
-    for text in (script, (ROOT / "docs" / "deploy.md").read_text()):
-        assert 'keepCount": 2' not in text
-        assert "2 newest" not in text
+    scanned = (
+        script,
+        (ROOT / "docs" / "deploy.md").read_text(),
+        (ROOT / "docs" / "design.md").read_text(),
+        (ROOT / "scripts" / "deploy.sh").read_text(),
+    )
+    for text in scanned:
+        for stale in ('keepCount": 2', "2 newest", "keeps 2", "2-image"):
+            assert stale not in text
