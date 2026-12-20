@@ -39,23 +39,33 @@ service_host() {
   echo "${SERVICE}-${1:?service_host needs a project number}.${REGION}.run.app"
 }
 
-# check_live HOST: ask the live service for its tools and expect exactly 5.
-# Prints one line to stderr per kind of failure, and never prints the response body.
-check_live() {
-  local host="${1:?check_live needs a host}" body_file status count
-  body_file="$(mktemp)" || return 1
+# post_mcp HOST JSON BODY_FILE: POST a JSON-RPC request to the service and leave the reply in BODY_FILE.
+# Prints one line to stderr and returns 1 when curl fails or the status is not 200. Never prints the body.
+post_mcp() {
+  local host="$1" request="$2" body_file="$3" status
   if ! status="$(curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' \
     -X POST "https://${host}/mcp" \
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')"; then
-    rm -f "$body_file"
+    -d "$request")"; then
     echo "error: the request to https://${host}/mcp failed (no answer within 30 seconds, or a connection error)." >&2
     return 1
   fi
   if [[ "$status" != "200" ]]; then
-    rm -f "$body_file"
     echo "error: https://${host}/mcp answered HTTP ${status}, expected 200." >&2
+    return 1
+  fi
+}
+
+# check_live HOST: ask the live service for its tools (expect exactly 5), then ask line_status about
+# the first line and expect alerts. If the feed is unavailable, try once more after
+# ${LIVE_FEED_RETRY_SECONDS:-60} seconds.
+# Prints one line to stderr per kind of failure, and never prints the response body.
+check_live() {
+  local host="${1:?check_live needs a host}" body_file count line state wait="${LIVE_FEED_RETRY_SECONDS:-60}" try
+  body_file="$(mktemp)" || return 1
+  if ! post_mcp "$host" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$body_file"; then
+    rm -f "$body_file"
     return 1
   fi
   if ! count="$(uv run python scripts/deploy_steps.py count-tools <"$body_file" 2>/dev/null)"; then
@@ -63,10 +73,52 @@ check_live() {
     echo "error: could not read a tool list from the reply of https://${host}/mcp." >&2
     return 1
   fi
-  rm -f "$body_file"
   if [[ "$count" != "5" ]]; then
+    rm -f "$body_file"
     echo "error: https://${host}/mcp lists ${count} tools, expected 5." >&2
     return 1
   fi
-  echo "Live check: https://${host}/mcp lists 5 tools."
+
+  # An empty line name is not found, and the reply lists every line, so the first one is a real ID.
+  if ! post_mcp "$host" '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"line_status","arguments":{"line":""}}}' "$body_file"; then
+    rm -f "$body_file"
+    return 1
+  fi
+  if ! line="$(uv run python scripts/deploy_steps.py first-line <"$body_file" 2>/dev/null)" ||
+    [[ ! "$line" =~ ^[A-Za-z0-9._\ -]+$ ]]; then
+    rm -f "$body_file"
+    echo "error: could not read the line_status reply of https://${host}/mcp." >&2
+    return 1
+  fi
+
+  for try in 1 2; do
+    if ! post_mcp "$host" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"line_status\",\"arguments\":{\"line\":\"${line}\"}}}" "$body_file"; then
+      rm -f "$body_file"
+      return 1
+    fi
+    if ! state="$(uv run python scripts/deploy_steps.py feed-state <"$body_file" 2>/dev/null)"; then
+      rm -f "$body_file"
+      echo "error: could not read the line_status reply of https://${host}/mcp." >&2
+      return 1
+    fi
+    if [[ "$state" == "unavailable" && "$try" == 1 ]]; then
+      echo "Live check: the alerts feed is unavailable; trying again in ${wait} seconds."
+      sleep "$wait"
+      continue
+    fi
+    break
+  done
+  rm -f "$body_file"
+  case "$state" in
+    ok) ;;
+    unavailable)
+      echo "error: the live service answered, but its alerts feed is unavailable (checked twice, ${wait} seconds apart)." >&2
+      return 1
+      ;;
+    *)
+      echo "error: https://${host}/mcp answered line_status with an error other than unavailable." >&2
+      return 1
+      ;;
+  esac
+  echo "Live check: https://${host}/mcp lists 5 tools, and the alerts feed answered."
 }

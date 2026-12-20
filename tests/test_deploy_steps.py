@@ -20,6 +20,7 @@ SPEC.loader.exec_module(module)
 published_label, schedule_labels, needs_deploy = module.published_label, module.schedule_labels, module.needs_deploy
 commit_label = module.commit_label
 keepalive_notice, tool_count, main = module.keepalive_notice, module.tool_count, module.main
+tool_envelope, first_line, feed_state = module.tool_envelope, module.first_line, module.feed_state
 
 LABEL = published_label(PUBLISHED)
 PUBLISHED_TEXT = "03/09/27 02:20:03 AM America/Chicago\n"
@@ -133,6 +134,60 @@ def test_tool_count_subcommand_reads_standard_input(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(REPLY)))
     assert run("count-tools") == 0
     assert capsys.readouterr().out == "5\n"
+
+
+ENVELOPE = {"error": {"kind": "not_found", "candidates": ["LINE-A", "LINE-B"]}}
+CALL_REPLY = {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {"content": [{"type": "text", "text": json.dumps(ENVELOPE)}], "isError": False},
+}
+
+
+def test_tool_envelope_reads_json_and_events():
+    reply = json.dumps(CALL_REPLY)
+    other = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": '{"data": {}}'}]}})
+    assert tool_envelope(reply) == ENVELOPE
+    assert tool_envelope(f"event: message\ndata: {other}\n\nevent: message\ndata: {reply}\n\n") == ENVELOPE
+
+
+def test_first_line_takes_the_first_candidate():
+    assert first_line(ENVELOPE) == "LINE-A"
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        {"data": {}},
+        {"error": {"kind": "unavailable", "candidates": []}},
+        {"error": {"kind": "not_found", "candidates": []}},
+    ],
+)
+def test_first_line_rejects_other_replies(envelope):
+    with pytest.raises(ValueError):
+        first_line(envelope)
+
+
+def test_feed_state_values():
+    assert feed_state({"data": {}}) == "ok"
+    assert feed_state({"error": {"kind": "unavailable"}}) == "unavailable"
+    assert feed_state(ENVELOPE) == "error"
+
+
+@pytest.mark.parametrize("command", ["first-line", "feed-state"])
+def test_cli_unreadable_reply_exits_1_without_echoing(monkeypatch, capsys, command):
+    monkeypatch.setattr("sys.stdin", io.StringIO("SECRET-BODY"))
+    assert run(command) == 1
+    captured = capsys.readouterr()
+    assert "SECRET-BODY" not in captured.out + captured.err
+    assert captured.err.count("\n") == 1
+
+
+@pytest.mark.parametrize(("command", "expected"), [("first-line", "LINE-A"), ("feed-state", "error")])
+def test_cli_prints_the_answer(monkeypatch, capsys, command, expected):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(CALL_REPLY)))
+    assert run(command) == 0
+    assert capsys.readouterr().out == f"{expected}\n"
 
 
 SHA256_ID = "0123456789abcdef" * 4

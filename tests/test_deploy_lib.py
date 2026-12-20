@@ -17,12 +17,21 @@ def fake_bin(tmp_path):
     bin_dir.mkdir()
     scripts = {
         "curl": (
-            'out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+            'out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; [ "$1" = -d ] && echo "$2" >> "$FAKE_LOG"; shift; done\n'
             'printf "%s" "$FAKE_BODY" > "$out"\n'
             '[ -n "$FAKE_CURL_FAIL" ] && exit 28\n'
             'printf "%s" "$FAKE_STATUS"\n'
         ),
-        "uv": 'echo "$FAKE_COUNT"\n',
+        "uv": (
+            'case "$*" in\n'
+            '  *count-tools*) echo "$FAKE_COUNT" ;;\n'
+            '  *first-line*) [ -n "$FAKE_FIRST_LINE_FAIL" ] && exit 1; echo "${FAKE_FIRST_LINE-LINE-A}" ;;\n'
+            "  *feed-state*)\n"
+            '    n=$(cat "$HOME/feed-count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/feed-count"\n'
+            '    echo "feed-state" >> "$FAKE_LOG"\n'
+            '    set -- ${FAKE_FEED_STATES-ok}; [ "$n" -gt $# ] && n=$#; eval "echo \\${$n}" ;;\n'
+            "esac\n"
+        ),
         "gcloud": 'echo "gcloud $*" >> "$FAKE_LOG"\n',
         "docker": 'echo "docker $*" >> "$FAKE_LOG"\necho "build noise"\n',
     }
@@ -41,6 +50,7 @@ def run(fake_bin, tmp_path, command, **env):
         "FAKE_STATUS": "200",
         "FAKE_COUNT": "5",
         "HOME": str(tmp_path),
+        "LIVE_FEED_RETRY_SECONDS": "0",
         **env,
     }
     return subprocess.run(
@@ -57,6 +67,17 @@ def test_check_live_passes_quietly(fake_bin, tmp_path):
     result = run(fake_bin, tmp_path, "check_live example.run.app")
     assert result.returncode == 0
     assert "SECRET-BODY" not in result.stdout + result.stderr
+    assert result.stderr == ""
+    assert "Live check: https://example.run.app/mcp lists 5 tools, and the alerts feed answered." in result.stdout
+    log = (tmp_path / "log").read_text()
+    assert log.index('"line":""') < log.index('"line":"LINE-A"')
+
+
+def test_check_live_retries_a_feed_blip(fake_bin, tmp_path):
+    result = run(fake_bin, tmp_path, "check_live example.run.app", FAKE_FEED_STATES="unavailable ok")
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert (tmp_path / "log").read_text().count("feed-state") == 2
 
 
 @pytest.mark.parametrize(
@@ -65,6 +86,10 @@ def test_check_live_passes_quietly(fake_bin, tmp_path):
         ({"FAKE_CURL_FAIL": "1"}, "failed"),
         ({"FAKE_STATUS": "403"}, "HTTP 403"),
         ({"FAKE_COUNT": "4"}, "lists 4 tools"),
+        ({"FAKE_FEED_STATES": "unavailable unavailable"}, "its alerts feed is unavailable (checked twice,"),
+        ({"FAKE_FEED_STATES": "error"}, "answered line_status with an error"),
+        ({"FAKE_FIRST_LINE_FAIL": "1"}, "could not read the line_status reply"),
+        ({"FAKE_FIRST_LINE": 'BAD"ID'}, "could not read the line_status reply"),
     ],
 )
 def test_check_live_failures_each_say_why(fake_bin, tmp_path, env, message):
