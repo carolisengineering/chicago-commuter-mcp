@@ -37,7 +37,7 @@ def test_departure_effective_time_prefers_live():
 
 def test_departure_defaults():
     d = Departure("RED", "101", "outbound", "Northfield", "CENTRAL", NOW.date(), TimeReading(NOW, "scheduled"))
-    assert (d.live, d.status, d.terminates) == (None, "running", False)
+    assert (d.live, d.status, d.terminates) == (None, "scheduled", False)
 
 
 def test_value_objects_are_frozen():

@@ -6,7 +6,7 @@ from typing import Any, Literal, get_args
 
 Direction = Literal["inbound", "outbound"]
 TimeSource = Literal["live", "scheduled"]
-DepartureStatus = Literal["running", "canceled", "skipped"]
+DepartureStatus = Literal["scheduled", "running", "canceled", "skipped"]
 
 
 def _require_aware(value: datetime, what: str) -> None:
@@ -63,7 +63,7 @@ class Departure:
     service_date: date
     scheduled: TimeReading
     live: TimeReading | None = None
-    status: DepartureStatus = "running"
+    status: DepartureStatus = "scheduled"
     terminates: bool = False
 
     @property

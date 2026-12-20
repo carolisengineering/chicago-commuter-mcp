@@ -3,7 +3,7 @@ from datetime import date, datetime
 import pytest
 
 from commuter_mcp.domain.errors import Ambiguous, NotFound, Unavailable
-from commuter_mcp.domain.model import TimeReading
+from commuter_mcp.domain.model import StopUpdate, TimeReading, TripUpdate
 from tests.doubles import NOW, TZ, FixedClock, InMemoryFeed, svc, update
 
 
@@ -15,7 +15,7 @@ async def test_lists_upcoming_non_terminating_trains_in_time_order():
     r = await svc().next_trains("Central Terminal")
     assert numbers(r) == [("RED", "101"), ("BLUE", "100"), ("RED", "103"), ("RED", "199"), ("RED", "101")]
     assert [d.service_date for d in r.data["departures"]] == [NOW.date()] * 4 + [date(2027, 3, 11)]
-    assert all(d.live is None and d.status == "running" for d in r.data["departures"])
+    assert all(d.live is None and d.status == "scheduled" for d in r.data["departures"])
     assert [s.name for s in r.sources] == ["schedule", "trip_updates"]
 
 
@@ -32,6 +32,31 @@ async def test_canceled_and_skipped_are_shown_with_status():
                                       update("BLUE", "100", "CENTRAL", 0, skipped=True)))
     d = (await svc(feed).next_trains("CENTRAL")).data["departures"]
     assert [(x.train_number, x.status, x.live) for x in d[:2]] == [("101", "canceled", None), ("100", "skipped", None)]
+
+
+async def test_departure_with_a_live_time_is_running():
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 10),))
+    d = next(x for x in (await svc(feed).next_trains("CENTRAL")).data["departures"] if x.train_number == "101")
+    assert (d.status, d.live is not None) == ("running", True)
+
+
+async def test_departure_with_no_data_stop_is_scheduled():
+    feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 0, no_data=True),))
+    d = (await svc(feed).next_trains("CENTRAL")).data["departures"][0]
+    assert (d.train_number, d.status, d.live) == ("101", "scheduled", None)
+
+
+async def test_departure_with_a_stop_update_but_no_times_is_scheduled():
+    empty = TripUpdate("RED", "101", NOW.date(), False, (StopUpdate("CENTRAL", None, None),))
+    d = (await svc(InMemoryFeed(trip_updates=(empty,))).next_trains("CENTRAL")).data["departures"][0]
+    assert (d.train_number, d.status, d.live) == ("101", "scheduled", None)
+
+
+async def test_unavailable_feed_gives_scheduled_departures():
+    feed = InMemoryFeed()
+    feed.fail = True
+    departures = (await svc(feed).next_trains("CENTRAL")).data["departures"]
+    assert departures and all(d.status == "scheduled" for d in departures)
 
 
 async def test_no_data_stop_keeps_scheduled_time():

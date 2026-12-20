@@ -111,7 +111,7 @@ Ports are Python `Protocol` classes. Signatures are proposals.
 | `SourceStamp(name, last_updated)` | One data source and its freshness. Services return the stamps for the sources they read |
 | `ServiceDay` | The schedule day a trip belongs to, which is not always the calendar day. Converts schedule times to real datetimes (see Time) |
 | `ServiceCalendar` | Answers "which services run on this service day", from the calendar and its exceptions. Loaded by the `ScheduleRepository` |
-| `Departure` | One train at one station: train number, line, direction, scheduled time, optional live time, and a status of `running`, `canceled` or `skipped` |
+| `Departure` | One train at one station: train number, line, direction, scheduled time, optional live time, and a status of `scheduled` (no live time), `running` (a live time from the feed), `canceled` or `skipped` |
 | Train number | The number riders know, kept as plain text (not a class of its own, since it has no behavior). Not unique on its own: a train is identified by its line plus its train number. Read from the upstream feeds in one adapter function |
 | `ToolResult(data, sources, notices)` | What every service returns. The envelope is built from it |
 
@@ -233,7 +233,7 @@ Data-handling rules:
 | Situation | Behavior |
 | --- | --- |
 | Realtime refresh fails, last good entry within the maximum age | Serve the last good entry. Its `SourceStamp` shows its true age |
-| Realtime refresh fails, no entry within the maximum age (or credentials revoked) | Tools that also use the schedule return scheduled times only, all labeled `scheduled`, with a notice that live data is unavailable. Tools that need realtime only (`line_status`, `train_location`) return an `unavailable` error |
+| Realtime refresh fails, no entry within the maximum age (or credentials revoked) | Tools that also use the schedule return scheduled times only, all labeled `scheduled` and departures with status `scheduled`, with a notice that live data is unavailable. Tools that need realtime only (`line_status`, `train_location`) return an `unavailable` error |
 | A trip has no realtime entry, or its stop update is marked `NO_DATA` | Return its scheduled time, labeled `scheduled` |
 | A train number matches trains on more than one line | `ambiguous` error with the lines in `candidates` (see Tools) |
 | Realtime marks a trip canceled or a stop skipped | Return the departure with status `canceled` or `skipped`. Never present it as running |
