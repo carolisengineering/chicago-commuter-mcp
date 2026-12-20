@@ -151,6 +151,13 @@ def test_tool_envelope_reads_json_and_events():
     assert tool_envelope(f"event: message\ndata: {other}\n\nevent: message\ndata: {reply}\n\n") == ENVELOPE
 
 
+@pytest.mark.parametrize("decoded", ["no metadata here", ["data"]])
+def test_tool_envelope_rejects_a_non_object(decoded):
+    reply = {"result": {"content": [{"type": "text", "text": json.dumps(decoded)}]}}
+    with pytest.raises(ValueError):
+        tool_envelope(json.dumps(reply))
+
+
 def test_first_line_takes_the_first_candidate():
     assert first_line(ENVELOPE) == "LINE-A"
 
@@ -172,6 +179,8 @@ def test_feed_state_values():
     assert feed_state({"data": {}}) == "ok"
     assert feed_state({"error": {"kind": "unavailable"}}) == "unavailable"
     assert feed_state(ENVELOPE) == "error"
+    assert feed_state({"error": {"kind": "not_found"}, "data": None}) == "error"
+    assert feed_state({"data": None}) == "error"
 
 
 @pytest.mark.parametrize("command", ["first-line", "feed-state"])

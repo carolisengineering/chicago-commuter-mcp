@@ -83,7 +83,10 @@ def tool_count(body: str) -> int:
 
 def tool_envelope(body: str) -> dict:
     """The envelope a tool returned, from a `tools/call` reply."""
-    return json.loads(_reply(body)["result"]["content"][0]["text"])
+    envelope = json.loads(_reply(body)["result"]["content"][0]["text"])
+    if not isinstance(envelope, dict):
+        raise ValueError("the tool reply is not an envelope")
+    return envelope
 
 
 def first_line(envelope: Mapping) -> str:
@@ -97,7 +100,7 @@ def first_line(envelope: Mapping) -> str:
 
 def feed_state(envelope: Mapping) -> str:
     """`ok` when the reply has data, `unavailable` when the feed is down, `error` for any other error."""
-    if "data" in envelope:
+    if envelope.get("data") is not None and "error" not in envelope:
         return "ok"
     if (envelope.get("error") or {}).get("kind") == "unavailable":
         return "unavailable"
