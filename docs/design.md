@@ -317,7 +317,7 @@ All settings are environment variables, read once at startup into a single typed
 - **Fail fast:** the server refuses to start if the disclaimer or API token is blank, a feed URL is missing or is not an http or https URL, no allowed host is named, or the time-to-live is below 30 seconds.
 - **Two settings objects:** the server's and the schedule builder's. The builder reads only the two schedule URLs and the time zone, so the pipeline needs no feed credentials. Both share the time zone setting.
 - Never commit credentials to the repo.
-- **Logging:** INFO by default. The `httpx` and `mcp.server.streamable_http` loggers are held at WARNING, and no log line contains a feed URL or the token. Warnings are logged for a non-200 feed response (naming the feed and the status code), for skipped unreadable entities (with a count), and for a failed refresh.
+- **Logging:** INFO by default. The `httpx` and `mcp.server.streamable_http` loggers are held at WARNING, and no log line contains a feed URL or the token. Warnings are logged for a non-200 feed response (naming the feed and the status code), for skipped unreadable entities (with a count), and for a failed refresh. An INFO line is logged when the trip updates feed holds unusual trips (canceled or added trips, skipped stops, deleted entities), with counts and the first few train numbers. A WARNING is logged when a feed's data is turned down as too old. Neither line contains a URL or the token.
 - The upstream agency's name appears only in config values (feed URLs and disclaimer text), not in code, tool names or tool descriptions.
 
 ## 12. Open decisions

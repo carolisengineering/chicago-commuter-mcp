@@ -280,3 +280,36 @@ async def test_failed_refresh_is_logged(caplog):
     [record] = [r for r in caplog.records if r.name == caching_feed.__name__]
     assert record.levelno == logging.WARNING
     assert "alerts" in record.getMessage() and "The alerts feed is unavailable." in record.getMessage()
+
+
+def _stale_records(caplog):
+    return [r for r in caplog.records if r.name == caching_feed.__name__ and r.levelno >= logging.WARNING]
+
+
+async def test_stale_snapshot_rejection_is_logged(caplog):
+    caplog.set_level(logging.WARNING)
+    cache = make(InMemoryFeed(at=NOW - timedelta(minutes=40)), FixedClock())
+    with pytest.raises(Unavailable):
+        await cache.alerts()
+    texts = [r.getMessage() for r in _stale_records(caplog)]
+    assert any("alerts" in t and "2400" in t for t in texts)
+
+
+async def test_stale_last_good_rejection_is_logged(caplog):
+    caplog.set_level(logging.WARNING)
+    feed, clock = InMemoryFeed(at=NOW - timedelta(minutes=4)), FixedClock()
+    cache = make(feed, clock)
+    await cache.trip_updates()
+    feed.fail = True
+    clock.advance(60)
+    caplog.clear()
+    with pytest.raises(Unavailable):
+        await cache.trip_updates()
+    assert any("trip_updates" in r.getMessage() and "not serving" in r.getMessage() for r in _stale_records(caplog))
+
+
+async def test_slightly_old_snapshot_logs_nothing(caplog):
+    caplog.set_level(logging.WARNING)
+    cache = make(InMemoryFeed(at=NOW - timedelta(seconds=40)), FixedClock())
+    await cache.alerts()
+    assert _stale_records(caplog) == []

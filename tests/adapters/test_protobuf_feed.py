@@ -432,3 +432,67 @@ def test_skipped_entities_are_logged_with_a_count(caplog):
     [record] = [r for r in caplog.records if r.name == protobuf_feed.__name__]
     assert record.levelno == logging.WARNING
     assert "2" in record.getMessage() and "trip_updates" in record.getMessage()
+
+
+def _unusual_records(caplog):
+    return [r for r in caplog.records if r.name == protobuf_feed.__name__ and r.levelno >= logging.INFO]
+
+
+def test_normal_trip_updates_log_nothing(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    for number in ("101", "102"):
+        trip(m, number).stop_time_update.add(stop_id="CENTRAL").arrival.time = 1_804_000_300
+    decode_trip_updates(m.SerializeToString(), TZ)
+    assert _unusual_records(caplog) == []
+
+
+def test_unusual_trips_are_logged_once_with_counts(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    trip(m, "101").trip.schedule_relationship = CANCELED
+    trip(m, "102").trip.schedule_relationship = pb.TripDescriptor.ADDED
+    trip(m, "103").stop_time_update.add(stop_id="CENTRAL", schedule_relationship=SKIPPED)
+    trip(m, "104")
+    m.entity[-1].is_deleted = True
+    decode_trip_updates(m.SerializeToString(), TZ)
+    records = _unusual_records(caplog)
+    assert len(records) == 1 and records[0].levelno == logging.INFO
+    text = records[0].getMessage()
+    for part in ("canceled=1", "added=1", "skipped stops=1", "deleted=1", "101", "102", "103", "104"):
+        assert part in text
+
+
+def test_unusual_trip_log_lists_at_most_five_trains(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    for number in range(201, 208):
+        trip(m, str(number)).trip.schedule_relationship = CANCELED
+    decode_trip_updates(m.SerializeToString(), TZ)
+    records = _unusual_records(caplog)
+    assert len(records) == 1
+    text = records[0].getMessage()
+    assert "canceled=7" in text
+    assert all(str(n) in text for n in range(201, 206))
+    assert "206" not in text and "207" not in text
+
+
+def test_no_data_stops_are_not_unusual(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    trip(m, "101").stop_time_update.add(stop_id="CENTRAL", schedule_relationship=NO_DATA)
+    decode_trip_updates(m.SerializeToString(), TZ)
+    assert _unusual_records(caplog) == []
+
+
+def test_other_feeds_never_log_unusual_trips(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    v = m.entity.add(id="1").vehicle
+    v.trip.route_id, v.vehicle.label = "RED", "101"
+    v.trip.schedule_relationship = CANCELED
+    decode_vehicle_positions(m.SerializeToString(), TZ)
+    a = message()
+    a.entity.add(id="a1", is_deleted=True).alert.header_text.translation.add(text="x", language="en")
+    decode_alerts(a.SerializeToString(), TZ)
+    assert _unusual_records(caplog) == []
