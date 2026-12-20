@@ -63,7 +63,8 @@ def _decode[T](
     A message that does not parse, or whose header timestamp is missing or out of range, is
     Unavailable. An entity that cannot be read is skipped and counted; the feed is Unavailable
     only when nothing was read and at least one entity was skipped for that reason. `inspect`, when
-    given, sees the parsed message, deleted entities included, before any entity is read.
+    given, sees the parsed message, deleted entities included, before any entity is read; an
+    error it raises is logged and does not affect decoding.
     """
     try:
         message = pb.FeedMessage()
@@ -74,7 +75,10 @@ def _decode[T](
     except (DecodeError, *_ENTITY_ERRORS):
         raise Unavailable(_UNREADABLE) from None
     if inspect is not None:
-        inspect(message)
+        try:
+            inspect(message)
+        except Exception as error:  # a logging check must never stop the feed from being read
+            logger.warning("The unusual-trips check failed: %s", type(error).__name__)
     items: list[T] = []
     malformed = 0
     for entity in message.entity:
@@ -100,6 +104,12 @@ def _train_number(trip: pb.TripDescriptor, vehicle: pb.VehicleDescriptor) -> str
 
 
 _MAX_LOGGED_TRAINS = 5
+_MAX_LOGGED_LABEL = 20
+
+
+def _log_safe(number: str) -> str:
+    """A train number fit for a log line: unprintable characters become '?', cut to 20 characters."""
+    return "".join(ch if ch.isprintable() else "?" for ch in number)[:_MAX_LOGGED_LABEL]
 
 
 def _log_unusual_trips(message: pb.FeedMessage) -> None:
@@ -131,18 +141,18 @@ def _log_unusual_trips(message: pb.FeedMessage) -> None:
                 except ValueError:
                     number = None
                 if number is not None:
-                    trains.append(number)
+                    trains.append(_log_safe(number))
     if skipped_stops:
         counts["skipped stops"] = skipped_stops
     if deleted:
         counts["deleted"] = deleted
     if not counts:
         return
-    logger.info(
-        "Unusual trips in the trip_updates feed: %s; trains %s",
-        ", ".join(f"{name}={count}" for name, count in counts.items()),
-        ", ".join(list(dict.fromkeys(trains))[:_MAX_LOGGED_TRAINS]),
-    )
+    summary = ", ".join(f"{name}={count}" for name, count in counts.items())
+    if named := list(dict.fromkeys(trains))[:_MAX_LOGGED_TRAINS]:
+        logger.info("Unusual trips in the trip_updates feed: %s; trains %s", summary, ", ".join(named))
+    else:
+        logger.info("Unusual trips in the trip_updates feed: %s", summary)
 
 
 def _service_date(trip: pb.TripDescriptor, fetched_at: datetime) -> date:

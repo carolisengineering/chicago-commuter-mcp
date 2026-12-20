@@ -36,7 +36,8 @@ async def test_canceled_and_skipped_are_shown_with_status():
 
 async def test_departure_with_a_live_time_is_running():
     feed = InMemoryFeed(trip_updates=(update("RED", "101", "CENTRAL", 10),))
-    d = next(x for x in (await svc(feed).next_trains("CENTRAL")).data["departures"] if x.train_number == "101")
+    departures = (await svc(feed).next_trains("CENTRAL")).data["departures"]
+    d = next(x for x in departures if x.train_number == "101" and x.service_date == NOW.date())
     assert (d.status, d.live is not None) == ("running", True)
 
 
@@ -47,7 +48,13 @@ async def test_departure_with_no_data_stop_is_scheduled():
 
 
 async def test_departure_with_a_stop_update_but_no_times_is_scheduled():
-    empty = TripUpdate("RED", "101", NOW.date(), False, (StopUpdate("CENTRAL", None, None),))
+    empty = TripUpdate(
+        line_id="RED",
+        train_number="101",
+        service_date=NOW.date(),
+        canceled=False,
+        stops=(StopUpdate(stop_id="CENTRAL", arrival=None, departure=None),),
+    )
     d = (await svc(InMemoryFeed(trip_updates=(empty,))).next_trains("CENTRAL")).data["departures"][0]
     assert (d.train_number, d.status, d.live) == ("101", "scheduled", None)
 
