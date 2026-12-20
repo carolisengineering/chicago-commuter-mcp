@@ -26,6 +26,7 @@ The work is split into five plans. Each one ends with a passing test suite and m
 | 7 | `2026-12-18-commuter-mcp-7-deploy-from-mac.md` | Deploy from the Mac | 23, 24, 25, 26, 27 | 5 | Plans 1 to 6. |
 | 8 | `2026-12-18-commuter-mcp-8-deploy-automation.md` | Deploy Automation | 28, 29, 30, 31, 32, 33 | 6 | Plan 7, built and deployed. |
 | 9 | `2026-12-20-commuter-mcp-9-service-checks.md` | Service Checks | 34, 35, 36, 37 | 4 | Plan 8, built and deployed. |
+| 10 | `2026-12-20-commuter-mcp-10-tidy-ups.md` | Tidy-ups | 38, 39 | 2 | Plan 9. |
 
 Plans 2 and 3 do not depend on each other. Plan 4 needs Plan 1 and the station lookup from Plan 2. Plan 5 needs all four before it.
 
