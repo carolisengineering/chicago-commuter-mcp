@@ -19,7 +19,7 @@ def fake_bin(tmp_path):
         "curl": (
             'out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; [ "$1" = -d ] && echo "$2" >> "$FAKE_LOG"; shift; done\n'
             'printf "%s" "$FAKE_BODY" > "$out"\n'
-            '[ -n "$FAKE_CURL_FAIL" ] && exit 28\n'
+            '[ -n "$FAKE_CURL_FAIL" ] && { echo "curl: (7) Failed to connect" >&2; exit 28; }\n'
             'printf "%s" "$FAKE_STATUS"\n'
         ),
         "uv": (
@@ -99,6 +99,31 @@ def test_check_live_failures_each_say_why(fake_bin, tmp_path, env, message):
     assert message in result.stderr
     assert result.stderr.count("\n") == 1
     assert "SECRET-BODY" not in result.stdout + result.stderr
+
+
+def test_check_live_curl_failure_is_one_line_with_the_exit_code(fake_bin, tmp_path):
+    result = run(fake_bin, tmp_path, "check_live example.run.app", FAKE_CURL_FAIL="1")
+    assert result.returncode == 1
+    assert result.stderr.count("\n") == 1
+    assert "curl exit 28" in result.stderr
+    assert "Failed to connect" not in result.stderr
+
+
+@pytest.mark.parametrize("wait", ["abc", "-1", "1.5", ""])
+def test_check_live_rejects_a_bad_retry_wait(fake_bin, tmp_path, wait):
+    result = run(fake_bin, tmp_path, "check_live example.run.app", LIVE_FEED_RETRY_SECONDS=wait)
+    assert result.returncode == 1
+    assert result.stderr == "error: LIVE_FEED_RETRY_SECONDS must be a whole number of seconds.\n"
+    log = tmp_path / "log"
+    assert not log.exists() or "jsonrpc" not in log.read_text()
+
+
+def test_check_live_leaves_no_temp_file(fake_bin, tmp_path):
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    assert run(fake_bin, tmp_path, "check_live example.run.app", TMPDIR=str(temp)).returncode == 0
+    assert run(fake_bin, tmp_path, "check_live example.run.app", TMPDIR=str(temp), FAKE_STATUS="403").returncode == 1
+    assert list(temp.iterdir()) == []
 
 
 def test_push_image_prints_only_the_reference(fake_bin, tmp_path):

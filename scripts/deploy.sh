@@ -87,7 +87,7 @@ elif [[ "$DRY_RUN" -eq 1 ]]; then
 else
   die "$GUARD_MESSAGE"
 fi
-echo "commit label: ${COMMIT}"
+echo "commit label: $(uv run python scripts/deploy_steps.py commit-label --commit "$COMMIT")"
 
 # Keep gcloud's own configuration untouched; target the project by environment.
 export CLOUDSDK_CORE_PROJECT="$PROJECT_ID"

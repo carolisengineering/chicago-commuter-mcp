@@ -202,6 +202,11 @@ def test_cli_prints_the_answer(monkeypatch, capsys, command, expected):
 SHA256_ID = "0123456789abcdef" * 4
 
 
+def test_cli_commit_label(capsys):
+    assert run("commit-label", "--commit", SHA256_ID) == 0
+    assert capsys.readouterr().out == f"{SHA256_ID[:40]}\n"
+
+
 def test_labels_keep_the_commit_label_within_the_cloud_run_limit(schedule_db, capsys):
     assert run("labels", "--schedule", str(schedule_db), "--commit", SHA256_ID) == 0
     out = capsys.readouterr().out.strip()

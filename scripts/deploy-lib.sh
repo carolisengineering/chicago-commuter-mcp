@@ -42,13 +42,15 @@ service_host() {
 # post_mcp HOST JSON BODY_FILE: POST a JSON-RPC request to the service and leave the reply in BODY_FILE.
 # Prints one line to stderr and returns 1 when curl fails or the status is not 200. Never prints the body.
 post_mcp() {
-  local host="$1" request="$2" body_file="$3" status
-  if ! status="$(curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' \
+  local host="$1" request="$2" body_file="$3" status code=0
+  # curl's own error text is dropped so a failure stays one line; its exit code goes in the message.
+  status="$(curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' \
     -X POST "https://${host}/mcp" \
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
-    -d "$request")"; then
-    echo "error: the request to https://${host}/mcp failed (no answer within 30 seconds, or a connection error)." >&2
+    -d "$request" 2>/dev/null)" || code=$?
+  if [[ "$code" -ne 0 ]]; then
+    echo "error: the request to https://${host}/mcp failed (curl exit ${code}: no answer within 30 seconds, or a connection error)." >&2
     return 1
   fi
   if [[ "$status" != "200" ]]; then
@@ -62,42 +64,42 @@ post_mcp() {
 # ${LIVE_FEED_RETRY_SECONDS:-60} seconds.
 # Prints one line to stderr per kind of failure, and never prints the response body.
 check_live() {
-  local host="${1:?check_live needs a host}" body_file count line state wait="${LIVE_FEED_RETRY_SECONDS:-60}" try
-  body_file="$(mktemp)" || return 1
-  if ! post_mcp "$host" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$body_file"; then
-    rm -f "$body_file"
+  local host="${1:?check_live needs a host}" wait="${LIVE_FEED_RETRY_SECONDS-60}" body_file code=0
+  if [[ ! "$wait" =~ ^[0-9]+$ ]]; then
+    echo "error: LIVE_FEED_RETRY_SECONDS must be a whole number of seconds." >&2
     return 1
   fi
+  body_file="$(mktemp)" || return 1
+  _check_live_steps "$host" "$wait" "$body_file" || code=$?
+  rm -f "$body_file"
+  return "$code"
+}
+
+# _check_live_steps HOST WAIT BODY_FILE: the requests and checks of check_live. Returns 1 after
+# printing one stderr line on failure. check_live owns BODY_FILE and removes it.
+_check_live_steps() {
+  local host="$1" wait="$2" body_file="$3" count line state try
+  post_mcp "$host" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' "$body_file" || return 1
   if ! count="$(uv run python scripts/deploy_steps.py count-tools <"$body_file" 2>/dev/null)"; then
-    rm -f "$body_file"
     echo "error: could not read a tool list from the reply of https://${host}/mcp." >&2
     return 1
   fi
   if [[ "$count" != "5" ]]; then
-    rm -f "$body_file"
     echo "error: https://${host}/mcp lists ${count} tools, expected 5." >&2
     return 1
   fi
 
   # An empty line name is not found, and the reply lists every line, so the first one is a real ID.
-  if ! post_mcp "$host" '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"line_status","arguments":{"line":""}}}' "$body_file"; then
-    rm -f "$body_file"
-    return 1
-  fi
+  post_mcp "$host" '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"line_status","arguments":{"line":""}}}' "$body_file" || return 1
   if ! line="$(uv run python scripts/deploy_steps.py first-line <"$body_file" 2>/dev/null)" ||
     [[ ! "$line" =~ ^[A-Za-z0-9._\ -]+$ ]]; then
-    rm -f "$body_file"
     echo "error: could not read the line_status reply of https://${host}/mcp." >&2
     return 1
   fi
 
   for try in 1 2; do
-    if ! post_mcp "$host" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"line_status\",\"arguments\":{\"line\":\"${line}\"}}}" "$body_file"; then
-      rm -f "$body_file"
-      return 1
-    fi
+    post_mcp "$host" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"line_status\",\"arguments\":{\"line\":\"${line}\"}}}" "$body_file" || return 1
     if ! state="$(uv run python scripts/deploy_steps.py feed-state <"$body_file" 2>/dev/null)"; then
-      rm -f "$body_file"
       echo "error: could not read the line_status reply of https://${host}/mcp." >&2
       return 1
     fi
@@ -108,7 +110,6 @@ check_live() {
     fi
     break
   done
-  rm -f "$body_file"
   case "$state" in
     ok) ;;
     unavailable)

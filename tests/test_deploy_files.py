@@ -41,3 +41,9 @@ def test_cleanup_policy_keeps_four_images():
     for text in scanned:
         for stale in ('keepCount": 2', "2 newest", "keeps 2", "2-image"):
             assert stale not in text
+
+
+def test_dry_run_prints_the_real_commit_label():
+    script = (ROOT / "scripts" / "deploy.sh").read_text()
+    assert 'echo "commit label: ${COMMIT}"' not in script
+    assert "commit label: $(uv run python scripts/deploy_steps.py commit-label --commit" in script
