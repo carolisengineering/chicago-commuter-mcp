@@ -161,9 +161,9 @@ else
 fi
 
 # --- Cleanup policy ----------------------------------------------------------
-# Keep the 4 newest image versions (the last 3 revisions stay available for rollback) and
-# delete the rest. Keep rules win over Delete rules. Setting the same policy
-# again is harmless, so it is applied on every run.
+# Keep the 4 newest image versions (the last 3 revisions stay available for
+# rollback) and delete the rest. Keep rules win over Delete rules. Setting the
+# same policy again is harmless, so it is applied on every run.
 step "Cleanup policy (keep 4 newest images)"
 policy_file="$(mktemp)"
 prev_exit_trap="$(trap -p EXIT | sed -e "s/^trap -- '//" -e "s/' EXIT\$//")"

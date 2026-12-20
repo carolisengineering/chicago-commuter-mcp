@@ -305,7 +305,10 @@ async def test_stale_last_good_rejection_is_logged(caplog):
     caplog.clear()
     with pytest.raises(Unavailable):
         await cache.trip_updates()
-    assert any("trip_updates" in r.getMessage() and "not serving" in r.getMessage() for r in _stale_records(caplog))
+    assert any(
+        "trip_updates" in r.getMessage() and "not serving" in r.getMessage() and "300" in r.getMessage()
+        for r in _stale_records(caplog)
+    )
 
 
 async def test_slightly_old_snapshot_logs_nothing(caplog):

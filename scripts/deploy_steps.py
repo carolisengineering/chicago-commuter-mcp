@@ -135,6 +135,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     keepalive = commands.add_parser("keepalive")
     keepalive.add_argument("--last-change", required=True)
 
+    commit = commands.add_parser("commit-label")
+    commit.add_argument("--commit", required=True)
+
     commands.add_parser("count-tools")
     commands.add_parser("first-line")
     commands.add_parser("feed-state")
@@ -151,6 +154,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         notice = keepalive_notice(last_change, datetime.now(UTC))
         if notice:
             print(notice)
+    elif args.command == "commit-label":
+        print(commit_label(args.commit))
     elif args.command == "count-tools":
         print(tool_count(sys.stdin.read()))
     else:

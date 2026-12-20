@@ -496,3 +496,43 @@ def test_other_feeds_never_log_unusual_trips(caplog):
     a.entity.add(id="a1", is_deleted=True).alert.header_text.translation.add(text="x", language="en")
     decode_alerts(a.SerializeToString(), TZ)
     assert _unusual_records(caplog) == []
+
+
+def test_unusual_trip_labels_are_made_safe(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    trip(m, "10\n1").trip.schedule_relationship = CANCELED
+    trip(m, "9" * 200).trip.schedule_relationship = CANCELED
+    decode_trip_updates(m.SerializeToString(), TZ)
+    [record] = _unusual_records(caplog)
+    text = record.getMessage()
+    assert "\n" not in text
+    assert "10?1" in text
+    assert max(len(run) for run in text.replace(",", " ").split() if set(run) == {"9"}) == 20
+
+
+def test_unusual_trips_without_numbers_omit_the_trains_clause(caplog):
+    caplog.set_level(logging.INFO)
+    m = message()
+    m.entity.add(id="gone", is_deleted=True).alert.SetInParent()
+    decode_trip_updates(m.SerializeToString(), TZ)
+    [record] = _unusual_records(caplog)
+    assert "deleted=1" in record.getMessage()
+    assert "trains" not in record.getMessage()
+
+
+def test_a_failing_inspect_hook_does_not_change_decoding(caplog):
+    caplog.set_level(logging.WARNING)
+    m = message()
+    trip(m, "101")
+    raw = m.SerializeToString()
+
+    def broken(_message):
+        raise KeyError("boom")
+
+    expected = protobuf_feed._decode(raw, TZ, "trip_updates", protobuf_feed._trip_update)
+    got = protobuf_feed._decode(raw, TZ, "trip_updates", protobuf_feed._trip_update, broken)
+    assert got == expected
+    [record] = [r for r in caplog.records if r.name == protobuf_feed.__name__]
+    assert record.levelno == logging.WARNING
+    assert "KeyError" in record.getMessage()
