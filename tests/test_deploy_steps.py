@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import re
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,6 +23,7 @@ published_label, schedule_labels, needs_deploy = module.published_label, module.
 commit_label = module.commit_label
 keepalive_notice, tool_count, main = module.keepalive_notice, module.tool_count, module.main
 tool_envelope, first_line, feed_state = module.tool_envelope, module.first_line, module.feed_state
+previous_counts = module.previous_counts
 
 LABEL = published_label(PUBLISHED)
 PUBLISHED_TEXT = "03/09/27 02:20:03 AM America/Chicago\n"
@@ -34,8 +37,18 @@ def test_published_label_is_utc_and_label_safe():
     assert published_label(datetime(2026, 12, 18, 3, 0, tzinfo=ZoneInfo("America/Chicago"))) == "20261218t090000z"
 
 
+def _counts(schedule_db):
+    with closing(sqlite3.connect(schedule_db)) as con:
+        return tuple(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("stations", "departures"))
+
+
+def _expected_labels(schedule_db, commit):
+    stations, departures = _counts(schedule_db)
+    return f"schedule-published={LABEL},schedule-stations={stations},schedule-departures={departures},commit={commit}"
+
+
 def test_schedule_labels_read_the_file(schedule_db):
-    assert schedule_labels(schedule_db, "abc123") == f"schedule-published={LABEL},commit=abc123"
+    assert schedule_labels(schedule_db, "abc123") == _expected_labels(schedule_db, "abc123")
 
 
 @pytest.mark.parametrize(
@@ -91,7 +104,7 @@ def test_decide_fails_on_an_unreadable_published_file(tmp_path, capsys, text):
 
 def test_labels_subcommand_prints_the_labels(schedule_db, capsys):
     assert run("labels", "--schedule", str(schedule_db), "--commit", "abc") == 0
-    assert capsys.readouterr().out == f"schedule-published={LABEL},commit=abc\n"
+    assert capsys.readouterr().out == _expected_labels(schedule_db, "abc") + "\n"
 
 
 @pytest.mark.parametrize("days, expected", [(49, None), (50, "turns off in 10 days"), (61, "turns off in 0 days")])
@@ -224,3 +237,41 @@ def test_decide_skips_when_the_live_label_is_the_short_form_of_the_full_id(tmp_p
 @pytest.mark.parametrize("commit", ["unreleased", "a" * 40])
 def test_commit_label_passes_short_values_through(commit):
     assert commit_label(commit) == commit
+
+
+BOTH = {"schedule-stations": "120", "schedule-departures": "3400"}
+
+
+@pytest.mark.parametrize(
+    "labels, expected",
+    [
+        (BOTH, (120, 3400)),
+        ({"schedule-stations": "120"}, None),
+        ({"schedule-departures": "3400"}, None),
+        ({**BOTH, "schedule-stations": "abc"}, None),
+        ({**BOTH, "schedule-departures": "0"}, None),
+        ({**BOTH, "schedule-stations": "-5"}, None),
+        ({**BOTH, "schedule-departures": ""}, None),
+        ({**BOTH, "schedule-stations": "\uff11\uff12"}, None),  # full-width digits
+        ({**BOTH, "schedule-stations": " 120"}, None),
+        ({}, None),
+    ],
+)
+def test_previous_counts(labels, expected):
+    assert previous_counts(labels) == expected
+
+
+def previous(tmp_path, service):
+    (tmp_path / "svc.json").write_text(service)
+    return run("previous-counts", "--service-json", str(tmp_path / "svc.json"))
+
+
+def test_previous_counts_subcommand_prints_both(tmp_path, capsys):
+    assert previous(tmp_path, json.dumps({"metadata": {"labels": {**BOTH, "commit": "abc"}}})) == 0
+    assert capsys.readouterr().out == "120 3400\n"
+
+
+@pytest.mark.parametrize("service", ['{"metadata": {"labels": null}}', '{"spec": {}}', '{"metadata": null}'])
+def test_previous_counts_subcommand_prints_nothing_without_labels(tmp_path, capsys, service):
+    assert previous(tmp_path, service) == 0
+    assert capsys.readouterr().out == ""

@@ -42,6 +42,14 @@ class BuildSummary:
     skipped_stop_times: int = 0  # stop times naming a trip or stop the zip does not define
 
 
+@dataclass(frozen=True, slots=True)
+class ScheduleCounts:
+    """The previous build's counts, as the sharp-drop check needs them, when the file itself is not at hand."""
+
+    stations: int
+    departures: int
+
+
 class ScheduleRejected(Exception):
     """The schedule failed a sanity check and must not replace the one in use."""
 
@@ -238,7 +246,7 @@ def build_schedule(zip_path: Path, published_at: datetime, out_path: Path) -> Bu
     return summary
 
 
-def check_schedule(summary: BuildSummary, today: date, previous: BuildSummary | None = None) -> None:
+def check_schedule(summary: BuildSummary, today: date, previous: BuildSummary | ScheduleCounts | None = None) -> None:
     """Raise ScheduleRejected when a build looks wrong enough that it must not be used."""
     if summary.stations == 0:
         raise ScheduleRejected("The schedule has no stations.")
@@ -275,7 +283,7 @@ def _existing_summary(path: Path) -> BuildSummary | None:
         return None
 
 
-def skipped_comparison_note(summary: BuildSummary, previous: BuildSummary | None) -> str:
+def skipped_comparison_note(summary: BuildSummary, previous: BuildSummary | ScheduleCounts | None) -> str:
     """One line saying the comparison with the previous build was skipped, with the counts it would have used."""
     start = "Comparison with the previous build skipped (--accept-smaller): "
     if previous is None:
@@ -287,11 +295,17 @@ def skipped_comparison_note(summary: BuildSummary, previous: BuildSummary | None
 
 
 def install_schedule(
-    zip_path: Path, published_at: datetime, out_path: Path, today: date, accept_smaller: bool = False
+    zip_path: Path,
+    published_at: datetime,
+    out_path: Path,
+    today: date,
+    accept_smaller: bool = False,
+    previous: ScheduleCounts | None = None,
 ) -> BuildSummary:
-    """Build a candidate beside `out_path`, check it against today and the file in use, then swap it in.
+    """Build a candidate beside `out_path`, check it against today and the previous build, then swap it in.
 
-    With `accept_smaller`, only the comparison with the file in use is skipped; every other check still runs.
+    The previous build is `previous` when given, otherwise the file in use. With `accept_smaller`, only the
+    comparison with the previous build is skipped; every other check still runs.
 
     Raises ScheduleRejected, leaving the file in use untouched, when the candidate fails a check.
     """
@@ -299,11 +313,21 @@ def install_schedule(
     candidate = out_path.with_name(out_path.name + ".candidate")
     try:
         summary = build_schedule(zip_path, published_at, candidate)
-        check_schedule(summary, today, None if accept_smaller else _existing_summary(out_path))
+        if accept_smaller:
+            compare_with = None
+        else:
+            compare_with = previous if previous is not None else _existing_summary(out_path)
+        check_schedule(summary, today, compare_with)
         os.replace(candidate, out_path)
     finally:
         candidate.unlink(missing_ok=True)
     return summary
+
+
+def _positive_int(text: str) -> int:
+    if not (text.isascii() and text.isdigit()) or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"must be a whole number greater than 0, not {text!r}")
+    return int(text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -312,7 +336,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--accept-smaller", action="store_true", help="skip only the comparison with the previous build"
     )
+    parser.add_argument(
+        "--previous-stations", type=_positive_int, help="the previous build's station count, instead of reading --out"
+    )
+    parser.add_argument(
+        "--previous-departures", type=_positive_int, help="the previous build's departure count, instead of reading --out"
+    )
     args = parser.parse_args(argv)
+    if (args.previous_stations is None) != (args.previous_departures is None):
+        parser.error("--previous-stations and --previous-departures go together")
+    given = (
+        None
+        if args.previous_stations is None
+        else ScheduleCounts(stations=args.previous_stations, departures=args.previous_departures)
+    )
 
     try:
         settings = BuildSettings()
@@ -320,14 +357,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Set SCHEDULE_ZIP_URL and SCHEDULE_PUBLISHED_URL first (and a valid AGENCY_TIMEZONE).", file=sys.stderr)
         return 2
 
-    previous = _existing_summary(args.out) if args.accept_smaller else None
+    previous = given if given is not None else (_existing_summary(args.out) if args.accept_smaller else None)
     try:
         with tempfile.TemporaryDirectory() as folder, httpx.Client(timeout=60, follow_redirects=True) as client:
             published_at = parse_published(client.get(settings.schedule_published_url).raise_for_status().text)
             zip_path = Path(folder) / "schedule.zip"
             zip_path.write_bytes(client.get(settings.schedule_zip_url).raise_for_status().content)
             today = datetime.now(settings.tz).date()
-            summary = install_schedule(zip_path, published_at, args.out, today, args.accept_smaller)
+            summary = install_schedule(zip_path, published_at, args.out, today, args.accept_smaller, previous=given)
     except ScheduleRejected as rejected:
         print(f"Schedule rejected: {rejected}", file=sys.stderr)
         return 1
