@@ -31,7 +31,7 @@ Every real deploy from GitHub downloads the whole live image (about 93 MB) from 
 ### Labels
 
 - `schedule_labels` in `scripts/deploy_steps.py` adds `schedule-stations=N` and `schedule-departures=N`, counted from the schedule file being deployed. Both deploy scripts already set labels through it, so both get the counts.
-- `gcloud run deploy --update-labels` replaces these values on every deploy, so they always describe the live image's schedule.
+- `gcloud run deploy --update-labels` replaces these values on every deploy through either script, so they describe the live image's schedule. A deploy by other means leaves the old values in place.
 
 ### Reading them back
 
