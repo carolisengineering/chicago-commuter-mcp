@@ -5,10 +5,13 @@ from contextlib import closing
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
+from commuter_mcp.schedule import build
 from commuter_mcp.schedule.build import (
     BuildSummary,
+    ScheduleCounts,
     ScheduleRejected,
     build_schedule,
     check_schedule,
@@ -267,3 +270,104 @@ def test_a_schedule_without_an_agency_file_records_no_agency_names(tmp_path):
                 target.writestr(name, full.read(name))
     build_schedule(bare, PUBLISHED, tmp_path / "bare.db")
     assert "agency_names" not in dict(_rows(tmp_path / "bare.db", "SELECT key, value FROM meta"))
+
+
+def test_install_compares_with_the_given_counts_instead_of_the_file(gtfs_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10))
+    with pytest.raises(ScheduleRejected, match="down from 1000"):
+        install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10), previous=ScheduleCounts(stations=1000, departures=1000))
+    assert _departures(out) == 21
+
+
+def test_install_with_counts_needs_no_existing_file(gtfs_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(gtfs_zip, PUBLISHED, out, date(2027, 3, 10), previous=ScheduleCounts(stations=1, departures=1))
+    assert _departures(out) == 21
+
+
+def test_accept_smaller_ignores_the_given_counts(tiny_zip, tmp_path):
+    out = tmp_path / "s.db"
+    install_schedule(
+        tiny_zip, PUBLISHED, out, date(2027, 3, 10), accept_smaller=True, previous=ScheduleCounts(1000, 1000)
+    )
+    assert _departures(out) == 3
+
+
+def test_skipped_note_shows_the_given_counts():
+    note = skipped_comparison_note(GOOD, ScheduleCounts(stations=7, departures=9))
+    assert "(was 7)" in note and "(was 9)" in note
+
+
+def _clear_env(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # no .env here
+    for name in ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--previous-stations", "5"],
+        ["--previous-departures", "5"],
+        ["--previous-stations", "0", "--previous-departures", "5"],
+        ["--previous-stations", "-1", "--previous-departures", "5"],
+        ["--previous-stations", "abc", "--previous-departures", "5"],
+    ],
+)
+def test_main_rejects_partial_or_non_positive_counts(extra, tmp_path, monkeypatch, capsys):
+    _clear_env(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        main(["--out", str(tmp_path / "s.db"), *extra])
+    assert stopped.value.code == 2
+    assert "--previous-" in capsys.readouterr().err
+
+
+ZIP_URL = "https://example.com/schedule.zip"
+PUBLISHED_URL = "https://example.com/published.txt"
+
+
+@pytest.fixture
+def offline_main(gtfs_zip, tmp_path, monkeypatch):
+    """main() with its two downloads answered locally, and install_schedule recorded."""
+    _clear_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SCHEDULE_ZIP_URL", ZIP_URL)
+    monkeypatch.setenv("SCHEDULE_PUBLISHED_URL", PUBLISHED_URL)
+    zip_bytes = gtfs_zip.read_bytes()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == PUBLISHED_URL:
+            return httpx.Response(200, text="03/09/27 02:20:03 AM America/Chicago\n")
+        if str(request.url) == ZIP_URL:
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(build.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(answer), **kwargs))
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs)
+        return GOOD
+
+    monkeypatch.setattr(build, "install_schedule", record)
+    return calls
+
+
+def test_main_passes_the_counts_to_install(offline_main, tmp_path):
+    out = tmp_path / "s.db"
+    assert main(["--out", str(out), "--previous-stations", "120", "--previous-departures", "3400"]) == 0
+    assert [call.get("previous") for call in offline_main] == [ScheduleCounts(120, 3400)]
+
+
+def test_main_without_counts_passes_none(offline_main, tmp_path):
+    assert main(["--out", str(tmp_path / "s.db")]) == 0
+    assert [call.get("previous") for call in offline_main] == [None]
+
+
+def test_main_note_uses_the_given_counts_with_accept_smaller(offline_main, tmp_path, capsys):
+    out = tmp_path / "s.db"
+    args = ["--out", str(out), "--accept-smaller", "--previous-stations", "120", "--previous-departures", "3400"]
+    assert main(args) == 0
+    printed = capsys.readouterr().out
+    assert "(was 120)" in printed and "(was 3400)" in printed
