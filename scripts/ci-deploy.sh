@@ -54,20 +54,29 @@ if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
   fi
 fi
 
-# 3. Fetch the live schedule from the running image, as the builder's previous schedule.
+# 3. The previous schedule's counts, for the sharp-drop check. They come from the service's labels:
+# pulling the live image to a GitHub runner is internet transfer from the registry, which is billed.
+# Only when the labels are missing does the run read the schedule from the live image instead.
 mkdir -p data
-LIVE_IMAGE="$(uv run python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["spec"]["template"]["spec"]["containers"][0]["image"])' "${WORK_DIR}/service.json")"
-if ! docker pull "$LIVE_IMAGE" >&2; then
-  echo "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh" >&2
-  exit 1
+BUILD_ARGS=(--out data/schedule.db)
+COUNTS="$(uv run python scripts/deploy_steps.py previous-counts --service-json "${WORK_DIR}/service.json")"
+if [[ -n "$COUNTS" ]]; then
+  read -r PREVIOUS_STATIONS PREVIOUS_DEPARTURES <<<"$COUNTS"
+  BUILD_ARGS+=(--previous-stations "$PREVIOUS_STATIONS" --previous-departures "$PREVIOUS_DEPARTURES")
+else
+  echo "The service has no schedule-count labels; reading the previous schedule from the live image."
+  LIVE_IMAGE="$(uv run python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["spec"]["template"]["spec"]["containers"][0]["image"])' "${WORK_DIR}/service.json")"
+  if ! docker pull "$LIVE_IMAGE" >&2; then
+    echo "could not pull the live image (deleted from the registry?); see the error above. If it is gone, run scripts/deploy.sh" >&2
+    exit 1
+  fi
+  CONTAINER="$(docker create "$LIVE_IMAGE")"
+  docker cp "${CONTAINER}:/app/data/schedule.db" data/schedule.db
+  docker rm "$CONTAINER" >/dev/null
+  CONTAINER=""
 fi
-CONTAINER="$(docker create "$LIVE_IMAGE")"
-docker cp "${CONTAINER}:/app/data/schedule.db" data/schedule.db
-docker rm "$CONTAINER" >/dev/null
-CONTAINER=""
 
 # 4. Build the new schedule.
-BUILD_ARGS=(--out data/schedule.db)
 if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${ACCEPT_SMALLER:-}" == "true" ]]; then
   BUILD_ARGS+=(--accept-smaller)
 fi

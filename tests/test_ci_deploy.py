@@ -20,6 +20,7 @@ FAKES = {
     "uv": (
         'echo "uv $*" >> "$FAKE_LOG"\n'
         'case "$*" in\n'
+        '  *previous-counts*) echo "$FAKE_COUNTS" ;;\n'
         '  *"-c "*) echo "registry/server:live" ;;\n'
         '  *decide*) [ -n "$FAKE_DECIDE_FAIL" ] && { echo "bad published file" >&2; exit 1; }; echo "$FAKE_DECIDE" ;;\n'
         '  *labels*) echo "commit=abc" ;;\n'
@@ -180,3 +181,31 @@ def test_push_run_never_checks_the_published_file(repo):
     assert result.returncode == 0, result.stderr
     assert "decide" not in log
     assert "example.com/p.txt" not in log
+
+
+FALLBACK = "The service has no schedule-count labels; reading the previous schedule from the live image."
+
+
+def test_counts_from_labels_skip_the_image_download(repo):
+    result, log = run_ci(repo, FAKE_COUNTS="120 3400")
+    assert result.returncode == 0, result.stderr
+    assert "--previous-stations 120 --previous-departures 3400" in log
+    for step in ("docker pull", "docker create", "docker cp", "docker rm"):
+        assert step not in log
+    assert "buildx" in log
+    assert FALLBACK not in result.stdout
+
+
+def test_missing_counts_fall_back_to_the_image(repo):
+    result, log = run_ci(repo)
+    assert result.returncode == 0, result.stderr
+    assert FALLBACK in result.stdout.splitlines()
+    assert "docker pull" in log
+    assert "--previous-stations" not in log
+
+
+def test_counts_and_accept_smaller_both_reach_the_build(repo):
+    result, log = run_ci(repo, GITHUB_EVENT_NAME="workflow_dispatch", ACCEPT_SMALLER="true", FAKE_COUNTS="120 3400")
+    assert result.returncode == 0, result.stderr
+    build = next(line for line in log.splitlines() if "schedule.build" in line)
+    assert "--accept-smaller" in build and "--previous-stations 120" in build
