@@ -44,14 +44,14 @@ The script ends by printing the connector URL.
 `.github/workflows/deploy.yml` deploys main:
 
 - on every push to main;
-- on a timer, `30 1,5,9,13,17,21 * * *` UTC: 09:30 UTC is the daily run after the 3:00 AM Central schedule publish, and the rest are every 4 hours;
+- on a timer, `17 1,5,9,10,11,13,17,21 * * *` UTC: the 09:17, 10:17 and 11:17 UTC runs follow the 3:00 AM Central schedule publish (08:00 UTC in daylight time, 09:00 UTC in standard time), so one should start before the morning rush, and the rest are about every 4 hours. The minute is 17 because GitHub delays timer runs most at busy times, such as the start of every hour;
 - from the Run workflow button.
 
 Every deploy run (push, timer or manual) runs the tests first, through `test.yml`, and deploys only if they pass.
 
 `test.yml` runs on every pull request. Deploy runs never overlap (concurrency group `deploy`). GitHub keeps only one waiting run per group, so a newer run replaces a waiting one. If a waiting manual run with the box checked is replaced, run it again.
 
-Timer runs compare two labels on the live service, `schedule-published` (UTC, `YYYYMMDDtHHMMSSz`) and `commit` (the first 40 characters of the commit ID; Cloud Run label values allow at most 63, and this repo's IDs have 64), with the published file and main's commit. If both match, the run prints "Schedule and commit unchanged; nothing to deploy." and then runs the live check (see below). A broken service or feed fails the run, and GitHub emails within about 4 hours. GitHub may start timer runs late, or skip one, under load. Every deploy also sets `schedule-stations` and `schedule-departures`, the schedule's station and departure counts, for the sharp-drop check (see below).
+Timer runs compare two labels on the live service, `schedule-published` (UTC, `YYYYMMDDtHHMMSSz`) and `commit` (the first 40 characters of the commit ID; Cloud Run label values allow at most 63, and this repo's IDs have 64), with the published file and main's commit. If both match, the run prints "Schedule and commit unchanged; nothing to deploy." and then runs the live check (see below). A broken service or feed fails the run, and GitHub emails when the run ends. GitHub does not promise to start timer runs on time: under load it starts them late or skips them. With the old timer, at :30 every 4 hours, it ran about 3 of the 6 runs a day from December 19 to 24, 2026, and all but the 01:30 runs started 1 to 3 hours late. So a break is usually reported within a few hours, but it can take longer. Every deploy also sets `schedule-stations` and `schedule-departures`, the schedule's station and departure counts, for the sharp-drop check (see below).
 
 A CI deploy changes only the image and the labels. It sends all traffic to the new revision and runs the live check at the service's predictable host: `tools/list` must return five tools, and `line_status` about the first line must answer from the alerts feed (no alerts posted is fine). It tries once more after 60 seconds if the feed is unavailable. Settings, the key from Secret Manager, the service account, `--timeout 60` and the scaling settings stay as the last Mac deploy set them, so settings changes still go through `scripts/deploy.sh`.
 
